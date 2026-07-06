@@ -1,0 +1,50 @@
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { AuthProvider } from './context/AuthContext';
+import { SocketProvider } from './context/SocketContext';
+import { Layout } from './components/layout/Layout';
+import { Login } from './pages/Login';
+import { Register } from './pages/Register';
+import { Dashboard } from './pages/Dashboard';
+import { Reports } from './pages/Reports';
+import { Employees } from './pages/Employees';
+import { Teams } from './pages/Teams';
+import { Projects } from './pages/Projects';
+import { AuditLogs } from './pages/AuditLogs';
+import { Settings } from './pages/Settings';
+import { Toaster } from 'react-hot-toast';
+
+function App() {
+  return (
+    <AuthProvider>
+      <SocketProvider>
+        <Router>
+          <Toaster position="top-right" toastOptions={{ duration: 4000 }} />
+          <Routes>
+            {/* Public Routes */}
+            <Route path="/login" element={<Login />} />
+            <Route path="/register" element={<Register />} />
+            
+            {/* Protected Routes Wrapper */}
+            <Route element={<Layout />}>
+              <Route path="/" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/dashboard" element={<Dashboard />} />
+              <Route path="/reports" element={<Reports />} />
+              
+              {/* Admin Only Routes */}
+              <Route path="/employees" element={<Employees />} />
+              <Route path="/teams" element={<Teams />} />
+              <Route path="/projects" element={<Projects />} />
+              <Route path="/audit-logs" element={<AuditLogs />} />
+              <Route path="/settings" element={<Settings />} />
+            </Route>
+            
+            {/* Fallback */}
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          </Routes>
+        </Router>
+      </SocketProvider>
+    </AuthProvider>
+  );
+}
+
+export default App;

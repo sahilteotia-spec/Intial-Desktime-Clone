@@ -1,0 +1,47 @@
+import { Router } from 'express';
+import { AdminController } from '../controllers/admin.controller';
+import { authenticate, authorizeRoles } from '../middleware/auth';
+
+const router = Router();
+
+// Protect all routes in this file with admin permission
+router.use(authenticate);
+router.use(authorizeRoles('ADMIN'));
+
+// Users
+router.get('/users', AdminController.getUsers);
+router.post('/users', AdminController.createUser);
+router.put('/users/:id', AdminController.updateUser);
+router.delete('/users/:id', AdminController.deleteUser);
+router.patch('/users/:id/status', AdminController.toggleUserStatus);
+router.post('/users/:id/reset-password', AdminController.resetUserPassword);
+
+// Teams
+router.get('/teams', AdminController.getTeams);
+router.post('/teams', AdminController.createTeam);
+router.put('/teams/:id', AdminController.updateTeam);
+router.delete('/teams/:id', AdminController.deleteTeam);
+
+// Projects
+router.get('/projects', AdminController.getProjects);
+router.post('/projects', AdminController.createProject);
+router.put('/projects/:id', AdminController.updateProject);
+
+// Tasks
+router.post('/projects/:projectId/tasks', AdminController.createTask);
+router.put('/tasks/:id', AdminController.updateTask);
+
+// Settings
+router.get('/settings', AdminController.getSettings);
+router.put('/settings', AdminController.updateSettings);
+
+// Dashboard Widgets
+router.get('/online-users', AdminController.getOnlineUsers);
+
+// Audit Logs
+router.get('/audit-logs', AdminController.getAuditLogs);
+
+// Roles
+router.get('/roles', AdminController.getRoles);
+
+export default router;
