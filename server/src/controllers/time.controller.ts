@@ -238,4 +238,15 @@ export class TimeController {
       next(err);
     }
   }
+
+  static async getTrackingSettings(req: Request, res: Response, next: NextFunction) {
+    try {
+      const settings = await prisma.settings.findUnique({
+        where: { id: 'global' },
+      });
+      res.status(200).json({ status: 'success', settings });
+    } catch (err) {
+      next(err);
+    }
+  }
 }

@@ -1,5 +1,6 @@
 import * as bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
+import crypto from 'crypto';
 import { User, Role } from '@prisma/client';
 import prisma from '../config/db';
 import redis from '../config/redis';
@@ -34,8 +35,8 @@ export class AuthService {
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + REFRESH_TOKEN_EXPIRY_DAYS);
 
-    // Generate token
-    const token = jwt.sign({ userId }, REFRESH_TOKEN_SECRET, {
+    // Generate token with unique JWT ID
+    const token = jwt.sign({ userId, jti: crypto.randomUUID() }, REFRESH_TOKEN_SECRET, {
       expiresIn: `${REFRESH_TOKEN_EXPIRY_DAYS}d`,
     });
 

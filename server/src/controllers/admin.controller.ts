@@ -438,21 +438,20 @@ export class AdminController {
   static async getAuditLogs(req: Request, res: Response, next: NextFunction) {
     try {
       const logs = await prisma.auditLog.findMany({
-        include: { user: true },
+        include: {
+          user: {
+            select: {
+              firstName: true,
+              lastName: true,
+              email: true,
+            },
+          },
+        },
         orderBy: { createdAt: 'desc' },
         take: 100, // limit to latest 100 logs
       });
 
-      const formatted = logs.map((log) => ({
-        id: log.id,
-        action: log.action,
-        details: log.details,
-        ipAddress: log.ipAddress,
-        createdAt: log.createdAt,
-        userEmail: log.user ? log.user.email : 'System',
-      }));
-
-      res.status(200).json({ status: 'success', logs: formatted });
+      res.status(200).json({ status: 'success', auditLogs: logs });
     } catch (err) {
       next(err);
     }

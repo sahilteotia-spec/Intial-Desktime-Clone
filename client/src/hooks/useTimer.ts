@@ -81,7 +81,7 @@ export const useTimer = () => {
 
     const loadSettings = async () => {
       try {
-        const res = await fetchWithAuth('/api/admin/settings');
+        const res = await fetchWithAuth('/api/time/settings/tracking');
         if (res.ok) {
           const data = await res.json();
           if (data.settings) {

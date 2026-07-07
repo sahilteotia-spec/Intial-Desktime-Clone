@@ -23,6 +23,8 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+let activeRefreshPromise: Promise<string | null> | null = null;
+
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
@@ -41,6 +43,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const mergedInit = {
       ...init,
       headers,
+      credentials: 'include' as RequestCredentials,
     };
 
     let response = await fetch(input, mergedInit);
@@ -63,29 +66,42 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const refreshAccessToken = async (): Promise<string | null> => {
-    try {
-      const res = await fetch('/api/auth/refresh-token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
-
-      if (!res.ok) {
-        throw new Error('Session expired');
-      }
-
-      const data = await res.json();
-      setAccessToken(data.accessToken);
-      return data.accessToken;
-    } catch (err) {
-      setAccessToken(null);
-      return null;
+    if (activeRefreshPromise) {
+      console.log('Reusing active refresh token request promise...');
+      return activeRefreshPromise;
     }
+
+    activeRefreshPromise = (async () => {
+      try {
+        const res = await fetch('/api/auth/refresh-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+        });
+
+        if (!res.ok) {
+          throw new Error('Session expired');
+        }
+
+        const data = await res.json();
+        setAccessToken(data.accessToken);
+        return data.accessToken;
+      } catch (err) {
+        setAccessToken(null);
+        return null;
+      } finally {
+        activeRefreshPromise = null;
+      }
+    })();
+
+    return activeRefreshPromise;
   };
 
   const loadCurrentUser = async (token: string) => {
     try {
       const res = await fetch('/api/auth/me', {
         headers: { Authorization: `Bearer ${token}` },
+        credentials: 'include',
       });
 
       if (res.ok) {
@@ -108,6 +124,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password, rememberMe }),
+      credentials: 'include',
     });
 
     const data = await res.json();
@@ -122,7 +139,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const logout = async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
+      await fetch('/api/auth/logout', { 
+        method: 'POST',
+        credentials: 'include',
+      });
     } catch (e) {
       console.error('Logout error', e);
     } finally {

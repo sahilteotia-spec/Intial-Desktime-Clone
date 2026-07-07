@@ -49,5 +49,6 @@ router.post('/sync', TimeController.syncOfflineData);
 router.post('/screenshots', upload.single('screenshot'), TimeController.uploadScreenshot);
 router.get('/status', TimeController.getStatus);
 router.get('/projects', TimeController.getProjects);
+router.get('/settings/tracking', TimeController.getTrackingSettings);
 
 export default router;
