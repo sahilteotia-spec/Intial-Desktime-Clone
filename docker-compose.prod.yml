@@ -36,8 +36,10 @@ services:
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-supersecretaccesstokensecretkey123!@#}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-supersecretrefreshtokensecretkey123!@#}
       NODE_ENV: production
-      CLIENT_URL: ${CLIENT_URL:-http://localhost}
+      CLIENT_URL: ${CLIENT_URL:-https://steadyrabbit.duckdns.org}
       ADMIN_ALERT_EMAIL: ${ADMIN_ALERT_EMAIL:-sahilteotia935@gmail.com}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
     depends_on:
       - postgres
       - redis

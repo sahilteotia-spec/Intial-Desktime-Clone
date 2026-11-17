@@ -7,6 +7,7 @@ const router = Router();
 router.use(authenticate);
 
 router.get('/data', ReportController.getReportJSON);
+router.get('/daily', ReportController.getDailyReportJSON);
 router.get('/export/csv', ReportController.exportCSV);
 router.get('/export/excel', ReportController.exportExcel);
 router.get('/export/pdf', ReportController.exportPDF);

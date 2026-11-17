@@ -30,11 +30,14 @@ export const Navbar: React.FC<NavbarProps> = ({ sidebarOpen, setSidebarOpen }) =
               <span className="sr-only">Open sidebar</span>
               <Menu className="w-6 h-6" />
             </button>
-            <Link to="/dashboard" className="flex ms-2 md:me-24">
-              <Clock className="w-8 h-8 text-desktime-green me-2 animate-pulse" />
-              <span className="self-center text-xl font-bold sm:text-2xl whitespace-nowrap text-gray-900 dark:text-white">
-                Steady<span className="text-desktime-green">Rabbit</span>
-              </span>
+            <Link to="/dashboard" className="flex items-center ms-2 md:me-24">
+              <img src="/logo.png" alt="Steady Rabbit" className="w-8 h-8 rounded-lg object-contain me-2.5 bg-white p-0.5 shadow-sm" />
+              <div className="flex flex-col">
+                <span className="text-lg font-black leading-tight tracking-tight text-gray-900 dark:text-white">
+                  SR <span className="text-desktime-green">TRACK</span>
+                </span>
+                <span className="text-[10px] font-semibold tracking-wider text-gray-400 uppercase -mt-0.5">Steady Rabbit</span>
+              </div>
             </Link>
 
             {/* Breadcrumbs */}

@@ -303,8 +303,8 @@ export class TimeController {
         const lastActivityTime = latestLog ? latestLog.timestamp.getTime() : activeEntry.startTime.getTime();
         const secondsSinceLastLog = (Date.now() - lastActivityTime) / 1000;
 
-        // If no activity logs for > 90 seconds, the client was killed/closed
-        if (secondsSinceLastLog > 90) {
+        // If no activity logs for > 15 minutes (900 seconds), client was killed/closed
+        if (secondsSinceLastLog > 900) {
           const closedAt = new Date(lastActivityTime + 10000);
           await prisma.timeEntry.update({
             where: { id: activeEntry.id },
@@ -317,15 +317,17 @@ export class TimeController {
             });
           }
 
-          // Trigger email alert to admin if termination occurred during shift hours
+          // Trigger email alert to admin if termination occurred during weekday shift hours
           try {
             const user = await prisma.user.findUnique({ where: { id: userId } });
             const settings = await prisma.settings.findUnique({ where: { id: 'global' } });
             const now = new Date();
+            const day = now.getDay();
+            const isWeekend = day === 0 || day === 6;
             const currentHours = now.getHours() + now.getMinutes() / 60;
             const [startH, startM] = (settings?.workStartHour || '09:00').split(':').map(Number);
             const [endH, endM] = (settings?.workEndHour || '20:00').split(':').map(Number);
-            const inShift = currentHours >= (startH + startM / 60) && currentHours <= (endH + endM / 60);
+            const inShift = !isWeekend && (currentHours >= (startH + startM / 60) && currentHours <= (endH + endM / 60));
 
             if (user && inShift) {
               const alertKey = `alert_sent:${userId}:${closedAt.toISOString().slice(0, 16)}`;
@@ -370,10 +372,12 @@ export class TimeController {
         } else {
           todayWorkSeconds += duration;
 
+          const entryDay = entry.startTime.getDay();
+          const isEntryWeekend = entryDay === 0 || entryDay === 6;
           const startHour = entry.startTime.getHours() + entry.startTime.getMinutes() / 60;
-          const isCore = workStart <= workEnd
+          const isCore = !isEntryWeekend && (workStart <= workEnd
             ? (startHour >= workStart && startHour < workEnd)
-            : (startHour >= workStart || startHour < workEnd);
+            : (startHour >= workStart || startHour < workEnd));
 
           if (isCore) {
             todayCoreSeconds += duration;
@@ -449,14 +453,21 @@ export class TimeController {
           86400
         );
 
-        // Send email alert to admin
-        EmailService.sendAppCrashAlert({
-          employeeName: `${user.firstName} ${user.lastName}`,
-          employeeEmail: user.email,
-          errorMessage: error || 'Unknown Application Error',
-          errorStack: stack,
-          incidentTime: new Date(),
-        }).catch((e) => console.error('Crash alert delivery error:', e));
+        // Throttle email alert to admin (at most 1 email every 15 minutes per employee)
+        const cooldownKey = `user_crash_email_cooldown:${userId}`;
+        const alreadySent = await redis.get(cooldownKey);
+        if (!alreadySent) {
+          await redis.set(cooldownKey, '1', 'EX', 900); // 15 minutes cooldown
+          EmailService.sendAppCrashAlert({
+            employeeName: `${user.firstName} ${user.lastName}`,
+            employeeEmail: user.email,
+            errorMessage: error || 'Unknown Application Error',
+            errorStack: stack,
+            incidentTime: new Date(),
+          }).catch((e) => console.error('Crash alert delivery error:', e));
+        } else {
+          console.log(`[TimeController] Crash alert email throttled for user ${userId} (cooldown active).`);
+        }
       }
 
       res.status(200).json({ status: 'success', message: 'Crash reported successfully' });

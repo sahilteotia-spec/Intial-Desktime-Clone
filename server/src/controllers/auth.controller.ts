@@ -26,30 +26,10 @@ const changePasswordSchema = z.object({
 
 export class AuthController {
   static async register(req: Request, res: Response, next: NextFunction) {
-    try {
-      const body = registerSchema.parse(req.body);
-      const passwordHash = await AuthService.hashPassword(body.password);
-      
-      const user = await AuthService.register({
-        email: body.email,
-        passwordHash,
-        firstName: body.firstName,
-        lastName: body.lastName,
-      });
-
-      res.status(201).json({
-        status: 'success',
-        message: 'Account created successfully. Please login.',
-        user: {
-          id: user.id,
-          email: user.email,
-          firstName: user.firstName,
-          lastName: user.lastName,
-        },
-      });
-    } catch (err) {
-      next(err);
-    }
+    return res.status(403).json({
+      status: 'error',
+      message: 'Public registration is disabled. Employee accounts must be provisioned by the workspace administrator.',
+    });
   }
 
   static async login(req: Request, res: Response, next: NextFunction) {
@@ -293,15 +273,8 @@ export class AuthController {
         if (!match) {
           throw new AppError('Incorrect current password', 400);
         }
-      } else {
-        // In forced change mode, if user entered their temp/old password, verify it
-        if (body.oldPassword) {
-          const match = await bcrypt.compare(body.oldPassword, user.passwordHash);
-          if (!match) {
-            throw new AppError('Current temporary password does not match', 400);
-          }
-        }
       }
+      // When mustChangePassword is true, user already authenticated with their temp credentials, so allow direct update.
 
       const newHash = await AuthService.hashPassword(body.newPassword);
       await prisma.user.update({

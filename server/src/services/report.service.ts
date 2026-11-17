@@ -1,5 +1,15 @@
 import prisma from '../config/db';
 
+export interface ShiftMetrics {
+  totalTimeSec: number;
+  activeTimeSec: number;
+  idleTimeSec: number;
+  productiveTimeSec: number;
+  unproductiveTimeSec: number;
+  neutralTimeSec: number;
+  productivityScore: number;
+}
+
 export interface ReportRow {
   userId: string;
   employeeName: string;
@@ -13,6 +23,31 @@ export interface ReportRow {
   unproductiveTimeSec: number;
   neutralTimeSec: number;
   productivityScore: number; // percentage
+  coreMetrics: ShiftMetrics;
+  passiveMetrics: ShiftMetrics;
+}
+
+export interface DailyAttendanceRow {
+  date: string; // YYYY-MM-DD
+  formattedDate: string; // DD-MMM-YYYY
+  dayOfWeek: string; // Mon, Tue, etc.
+  isWeekend: boolean;
+  userId: string;
+  employeeName: string;
+  teamName: string;
+  status: 'Present' | 'Weekend' | 'Absent';
+  clockInTime: string;
+  clockOutTime: string;
+  coreTimeSec: number;
+  coreProductiveSec: number;
+  coreIdleSec: number;
+  passiveTimeSec: number;
+  passiveProductiveSec: number;
+  passiveIdleSec: number;
+  totalTimeSec: number;
+  totalProductiveSec: number;
+  totalIdleSec: number;
+  productivityScore: number;
 }
 
 export class ReportService {
@@ -95,12 +130,15 @@ export class ReportService {
         return fallbackCat;
       };
 
-      let totalTimeSec = 0;
-      let idleTimeSec = 0;
-      let coreTimeSec = 0;
-      let passiveTimeSec = 0;
-      let productiveTimeSec = 0;
-      let unproductiveTimeSec = 0;
+      let coreTotalSec = 0;
+      let coreIdleSec = 0;
+      let coreProdSec = 0;
+      let coreUnprodSec = 0;
+
+      let passiveTotalSec = 0;
+      let passiveIdleSec = 0;
+      let passiveProdSec = 0;
+      let passiveUnprodSec = 0;
 
       for (const entry of u.timeEntries) {
         const start = new Date(entry.startTime);
@@ -111,56 +149,73 @@ export class ReportService {
           end = isToday ? new Date() : new Date(start.getTime() + 8 * 3600 * 1000);
         }
 
-        // Cap single entry duration to maximum realistic duration (8 hours) to prevent phantom time
         let durationSec = Math.max(0, Math.floor((end.getTime() - start.getTime()) / 1000));
         if (durationSec > 8 * 3600) {
           durationSec = 8 * 3600;
         }
 
-        totalTimeSec += durationSec;
+        const day = start.getDay();
+        const isWeekend = day === 0 || day === 6;
+        const startHours = start.getHours() + start.getMinutes() / 60;
+        const isCoreShift = !isWeekend && (workStart <= workEnd
+          ? (startHours >= workStart && startHours < workEnd)
+          : (startHours >= workStart || startHours < workEnd));
 
-        if (entry.isIdle) {
-          idleTimeSec += durationSec;
-        } else {
-          // Dynamic Core shift (from Admin Settings) vs Passive overtime
-          const startHours = start.getHours() + start.getMinutes() / 60;
-          const isCoreShift = workStart <= workEnd
-            ? (startHours >= workStart && startHours < workEnd)
-            : (startHours >= workStart || startHours < workEnd);
-
-          if (isCoreShift) {
-            coreTimeSec += durationSec;
+        if (isCoreShift) {
+          coreTotalSec += durationSec;
+          if (entry.isIdle) {
+            coreIdleSec += durationSec;
           } else {
-            passiveTimeSec += durationSec;
-          }
-
-          // If not idle, look at app activity categories using team rules
-          if (entry.activityLogs.length > 0) {
-            for (const log of entry.activityLogs) {
-              const cat = resolveCategory(log.appName, log.windowTitle || '', log.category);
-              if (cat === 'PRODUCTIVE') {
-                productiveTimeSec += log.duration;
-              } else if (cat === 'UNPRODUCTIVE') {
-                unproductiveTimeSec += log.duration;
+            if (entry.activityLogs.length > 0) {
+              for (const log of entry.activityLogs) {
+                const cat = resolveCategory(log.appName, log.windowTitle || '', log.category);
+                if (cat === 'PRODUCTIVE') coreProdSec += log.duration;
+                else if (cat === 'UNPRODUCTIVE') coreUnprodSec += log.duration;
               }
+            } else {
+              coreProdSec += Math.floor(durationSec * 0.7);
             }
+          }
+        } else {
+          passiveTotalSec += durationSec;
+          if (entry.isIdle) {
+            passiveIdleSec += durationSec;
           } else {
-            // Default split if no activity logs exist
-            productiveTimeSec += Math.floor(durationSec * 0.7); // default 70% productive
+            if (entry.activityLogs.length > 0) {
+              for (const log of entry.activityLogs) {
+                const cat = resolveCategory(log.appName, log.windowTitle || '', log.category);
+                if (cat === 'PRODUCTIVE') passiveProdSec += log.duration;
+                else if (cat === 'UNPRODUCTIVE') passiveUnprodSec += log.duration;
+              }
+            } else {
+              passiveProdSec += Math.floor(durationSec * 0.7);
+            }
           }
         }
       }
 
-      // Neutral time is what remains of active time
-      const activeTimeSec = Math.max(0, totalTimeSec - idleTimeSec);
-      productiveTimeSec = Math.min(activeTimeSec, productiveTimeSec);
-      unproductiveTimeSec = Math.min(Math.max(0, activeTimeSec - productiveTimeSec), unproductiveTimeSec);
-      const neutralTimeSec = Math.max(0, activeTimeSec - productiveTimeSec - unproductiveTimeSec);
+      // Reconcile Core active, prod, unprod, neutral
+      const coreActiveSec = Math.max(0, coreTotalSec - coreIdleSec);
+      coreProdSec = Math.min(coreActiveSec, coreProdSec);
+      coreUnprodSec = Math.min(Math.max(0, coreActiveSec - coreProdSec), coreUnprodSec);
+      const coreNeutralSec = Math.max(0, coreActiveSec - coreProdSec - coreUnprodSec);
+      const coreScore = coreTotalSec > 0 ? Math.round((coreProdSec / coreTotalSec) * 100) : 0;
 
-      // Productivity Score: productive time as a percentage of total tracked time
-      const productivityScore = totalTimeSec > 0 
-        ? Math.round((productiveTimeSec / totalTimeSec) * 100) 
-        : 0;
+      // Reconcile Passive active, prod, unprod, neutral
+      const passiveActiveSec = Math.max(0, passiveTotalSec - passiveIdleSec);
+      passiveProdSec = Math.min(passiveActiveSec, passiveProdSec);
+      passiveUnprodSec = Math.min(Math.max(0, passiveActiveSec - passiveProdSec), passiveUnprodSec);
+      const passiveNeutralSec = Math.max(0, passiveActiveSec - passiveProdSec - passiveUnprodSec);
+      const passiveScore = passiveTotalSec > 0 ? Math.round((passiveProdSec / passiveTotalSec) * 100) : 0;
+
+      // Reconcile Combined
+      const totalTimeSec = coreTotalSec + passiveTotalSec;
+      const idleTimeSec = coreIdleSec + passiveIdleSec;
+      const activeTimeSec = coreActiveSec + passiveActiveSec;
+      const productiveTimeSec = coreProdSec + passiveProdSec;
+      const unproductiveTimeSec = coreUnprodSec + passiveUnprodSec;
+      const neutralTimeSec = coreNeutralSec + passiveNeutralSec;
+      const productivityScore = totalTimeSec > 0 ? Math.round((productiveTimeSec / totalTimeSec) * 100) : 0;
 
       reportData.push({
         userId: u.id,
@@ -168,16 +223,242 @@ export class ReportService {
         teamName: u.team ? u.team.name : 'No Team',
         totalTimeSec,
         activeTimeSec,
-        coreTimeSec,
-        passiveTimeSec,
+        coreTimeSec: coreTotalSec,
+        passiveTimeSec: passiveTotalSec,
         idleTimeSec,
         productiveTimeSec,
         unproductiveTimeSec,
         neutralTimeSec,
         productivityScore,
+        coreMetrics: {
+          totalTimeSec: coreTotalSec,
+          activeTimeSec: coreActiveSec,
+          idleTimeSec: coreIdleSec,
+          productiveTimeSec: coreProdSec,
+          unproductiveTimeSec: coreUnprodSec,
+          neutralTimeSec: coreNeutralSec,
+          productivityScore: coreScore,
+        },
+        passiveMetrics: {
+          totalTimeSec: passiveTotalSec,
+          activeTimeSec: passiveActiveSec,
+          idleTimeSec: passiveIdleSec,
+          productiveTimeSec: passiveProdSec,
+          unproductiveTimeSec: passiveUnprodSec,
+          neutralTimeSec: passiveNeutralSec,
+          productivityScore: passiveScore,
+        },
       });
     }
 
     return reportData;
+  }
+
+  static async getDailyAttendanceLedger(filters: {
+    startDate: Date;
+    endDate: Date;
+    teamId?: string;
+    userId?: string;
+  }): Promise<DailyAttendanceRow[]> {
+    const { startDate, endDate, teamId, userId } = filters;
+
+    const userWhere: any = {
+      isActive: true,
+      role: {
+        name: { not: 'ADMIN' },
+      },
+    };
+    if (userId) userWhere.id = userId;
+    if (teamId) userWhere.teamId = teamId;
+
+    const [users, allAttendances, allRules, settings] = await Promise.all([
+      prisma.user.findMany({
+        where: userWhere,
+        include: {
+          team: true,
+          timeEntries: {
+            where: {
+              startTime: { gte: startDate, lte: endDate },
+            },
+            include: {
+              activityLogs: true,
+            },
+          },
+        },
+      }),
+      prisma.attendance.findMany({
+        where: {
+          date: { gte: startDate, lte: endDate },
+          ...(userId ? { userId } : {}),
+        },
+      }),
+      (prisma as any).teamProductivityRule.findMany(),
+      prisma.settings.findUnique({ where: { id: 'global' } }),
+    ]);
+
+    const [startH, startM] = (settings?.workStartHour || '09:00').split(':').map(Number);
+    const [endH, endM] = (settings?.workEndHour || '20:00').split(':').map(Number);
+    const workStart = startH + (startM || 0) / 60;
+    const workEnd = endH + (endM || 0) / 60;
+
+    const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    const formatTimeOnly = (d: Date | null) => {
+      if (!d) return '-';
+      const hours = d.getHours();
+      const minutes = d.getMinutes();
+      const ampm = hours >= 12 ? 'PM' : 'AM';
+      const formattedHours = hours % 12 || 12;
+      const formattedMinutes = minutes < 10 ? `0${minutes}` : minutes;
+      return `${formattedHours}:${formattedMinutes} ${ampm}`;
+    };
+
+    const dailyRows: DailyAttendanceRow[] = [];
+
+    const curDate = new Date(startDate);
+    curDate.setHours(0, 0, 0, 0);
+    const stopDate = new Date(endDate);
+    stopDate.setHours(23, 59, 59, 999);
+
+    while (curDate <= stopDate) {
+      const year = curDate.getFullYear();
+      const month = String(curDate.getMonth() + 1).padStart(2, '0');
+      const day = String(curDate.getDate()).padStart(2, '0');
+      const dateStr = `${year}-${month}-${day}`;
+      const formattedDate = `${day}-${monthNames[curDate.getMonth()]}-${year}`;
+      const dayOfWeek = dayNames[curDate.getDay()];
+      const isWeekend = curDate.getDay() === 0 || curDate.getDay() === 6;
+
+      const dateStart = new Date(curDate);
+      dateStart.setHours(0, 0, 0, 0);
+      const dateEnd = new Date(curDate);
+      dateEnd.setHours(23, 59, 59, 999);
+
+      for (const u of users) {
+        const teamRules = allRules.filter((r: any) => r.teamId === u.teamId);
+        const globalRules = allRules.filter((r: any) => !r.teamId);
+
+        const resolveCategory = (appName: string, windowTitle: string = '', fallbackCat: string = 'NEUTRAL') => {
+          const text = `${appName} ${windowTitle}`.toLowerCase();
+          if (u.teamId) {
+            const tr = teamRules.find((r: any) => (r.pattern && text.includes(r.pattern.toLowerCase())) || text.includes(r.appName.toLowerCase()));
+            if (tr) return tr.category;
+          }
+          const gr = globalRules.find((r: any) => (r.pattern && text.includes(r.pattern.toLowerCase())) || text.includes(r.appName.toLowerCase()));
+          if (gr) return gr.category;
+          return fallbackCat;
+        };
+
+        const att = allAttendances.find((a) => {
+          const aDate = new Date(a.date);
+          return a.userId === u.id && aDate.toISOString().split('T')[0] === dateStr;
+        });
+
+        const dayEntries = u.timeEntries.filter((e) => {
+          const st = new Date(e.startTime);
+          return st >= dateStart && st <= dateEnd;
+        });
+
+        let coreTotalSec = 0;
+        let coreIdleSec = 0;
+        let coreProdSec = 0;
+
+        let passiveTotalSec = 0;
+        let passiveIdleSec = 0;
+        let passiveProdSec = 0;
+
+        for (const entry of dayEntries) {
+          const start = new Date(entry.startTime);
+          let end = entry.endTime ? new Date(entry.endTime) : null;
+          if (!end) {
+            const isToday = new Date().toDateString() === start.toDateString();
+            end = isToday ? new Date() : new Date(start.getTime() + 8 * 3600 * 1000);
+          }
+          let durationSec = Math.max(0, Math.floor((end.getTime() - start.getTime()) / 1000));
+          if (durationSec > 8 * 3600) durationSec = 8 * 3600;
+
+          const startHours = start.getHours() + start.getMinutes() / 60;
+          const isCore = !isWeekend && (workStart <= workEnd
+            ? (startHours >= workStart && startHours < workEnd)
+            : (startHours >= workStart || startHours < workEnd));
+
+          if (isCore) {
+            coreTotalSec += durationSec;
+            if (entry.isIdle) {
+              coreIdleSec += durationSec;
+            } else {
+              if (entry.activityLogs.length > 0) {
+                for (const log of entry.activityLogs) {
+                  const cat = resolveCategory(log.appName, log.windowTitle || '', log.category);
+                  if (cat === 'PRODUCTIVE') coreProdSec += log.duration;
+                }
+              } else {
+                coreProdSec += Math.floor(durationSec * 0.7);
+              }
+            }
+          } else {
+            passiveTotalSec += durationSec;
+            if (entry.isIdle) {
+              passiveIdleSec += durationSec;
+            } else {
+              if (entry.activityLogs.length > 0) {
+                for (const log of entry.activityLogs) {
+                  const cat = resolveCategory(log.appName, log.windowTitle || '', log.category);
+                  if (cat === 'PRODUCTIVE') passiveProdSec += log.duration;
+                }
+              } else {
+                passiveProdSec += Math.floor(durationSec * 0.7);
+              }
+            }
+          }
+        }
+
+        const coreActive = Math.max(0, coreTotalSec - coreIdleSec);
+        coreProdSec = Math.min(coreActive, coreProdSec);
+
+        const passiveActive = Math.max(0, passiveTotalSec - passiveIdleSec);
+        passiveProdSec = Math.min(passiveActive, passiveProdSec);
+
+        const totalTimeSec = coreTotalSec + passiveTotalSec;
+        const totalIdleSec = coreIdleSec + passiveIdleSec;
+        const totalProductiveSec = coreProdSec + passiveProdSec;
+        const score = totalTimeSec > 0 ? Math.round((totalProductiveSec / totalTimeSec) * 100) : 0;
+
+        let status: 'Present' | 'Weekend' | 'Absent' = 'Absent';
+        if (att || totalTimeSec > 0) {
+          status = 'Present';
+        } else if (isWeekend) {
+          status = 'Weekend';
+        }
+
+        dailyRows.push({
+          date: dateStr,
+          formattedDate,
+          dayOfWeek,
+          isWeekend,
+          userId: u.id,
+          employeeName: `${u.firstName} ${u.lastName}`,
+          teamName: u.team ? u.team.name : 'No Team',
+          status,
+          clockInTime: att ? formatTimeOnly(new Date(att.clockIn)) : (dayEntries.length > 0 ? formatTimeOnly(new Date(dayEntries[0].startTime)) : '-'),
+          clockOutTime: att && att.clockOut ? formatTimeOnly(new Date(att.clockOut)) : (dayEntries.length > 0 && dayEntries[dayEntries.length - 1].endTime ? formatTimeOnly(new Date(dayEntries[dayEntries.length - 1].endTime!)) : '-'),
+          coreTimeSec: coreTotalSec,
+          coreProductiveSec: coreProdSec,
+          coreIdleSec,
+          passiveTimeSec: passiveTotalSec,
+          passiveProductiveSec: passiveProdSec,
+          passiveIdleSec,
+          totalTimeSec,
+          totalProductiveSec,
+          totalIdleSec,
+          productivityScore: score,
+        });
+      }
+
+      curDate.setDate(curDate.getDate() + 1);
+    }
+
+    return dailyRows;
   }
 }

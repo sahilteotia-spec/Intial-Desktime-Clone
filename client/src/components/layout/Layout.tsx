@@ -14,7 +14,7 @@ export const Layout: React.FC = () => {
       <div className="flex h-screen items-center justify-center bg-gray-50 dark:bg-zinc-950">
         <div className="flex flex-col items-center space-y-4">
           <div className="h-12 w-12 animate-spin rounded-full border-4 border-desktime-green border-t-transparent" />
-          <span className="text-gray-500 dark:text-zinc-400 font-semibold text-sm">Loading DeskTime...</span>
+          <span className="text-gray-500 dark:text-zinc-400 font-semibold text-sm">Loading SR TRACK...</span>
         </div>
       </div>
     );
@@ -22,6 +22,14 @@ export const Layout: React.FC = () => {
 
   if (!user) {
     return <Navigate to="/login" replace />;
+  }
+
+  if (user.mustChangePassword) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
+        <FirstLoginPasswordModal />
+      </div>
+    );
   }
 
   return (

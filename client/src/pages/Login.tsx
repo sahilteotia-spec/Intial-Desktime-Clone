@@ -36,12 +36,13 @@ export const Login: React.FC = () => {
     <div className="flex min-h-screen items-center justify-center bg-gradient-to-tr from-emerald-50 via-slate-50 to-teal-50 dark:from-zinc-950 dark:via-zinc-900 dark:to-zinc-950 px-4">
       <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-3xl p-8 shadow-xl border border-gray-100 dark:border-zinc-800">
         <div className="flex flex-col items-center mb-8">
-          <div className="flex items-center space-x-2 text-3xl font-extrabold tracking-tight mb-2">
-            <Clock className="w-9 h-9 text-desktime-green" />
+          <img src="/logo.png" alt="Steady Rabbit" className="w-20 h-20 rounded-2xl object-contain mb-3 bg-white p-2 shadow-sm border border-gray-100" />
+          <div className="flex items-center space-x-2 text-3xl font-extrabold tracking-tight">
             <span className="text-gray-900 dark:text-white">
-              Steady<span className="text-desktime-green">Rabbit</span>
+              SR <span className="text-desktime-green">TRACK</span>
             </span>
           </div>
+          <span className="text-xs font-semibold uppercase tracking-widest text-gray-400 mt-1 mb-2">Steady Rabbit</span>
           <p className="text-sm text-gray-500 dark:text-zinc-400">
             Sign in to track your work and productivity
           </p>
@@ -128,11 +129,8 @@ export const Login: React.FC = () => {
           </button>
         </form>
 
-        <div className="mt-8 text-center text-sm text-gray-500 dark:text-zinc-400">
-          Don't have an account?{' '}
-          <Link to="/register" className="font-semibold text-desktime-green hover:underline">
-            Register as Employee
-          </Link>
+        <div className="mt-8 text-center text-xs text-gray-400 dark:text-zinc-500">
+          Need an account or password reset? Contact your workspace administrator.
         </div>
       </div>
     </div>

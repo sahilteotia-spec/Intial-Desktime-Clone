@@ -29,7 +29,7 @@ export const FirstLoginPasswordModal: React.FC = () => {
 
     setIsSubmitting(true);
     try {
-      await changePassword(newPassword, currentPassword || undefined);
+      await changePassword(newPassword);
     } catch (err: any) {
       toast.error(err.message || 'Failed to update password');
     } finally {
@@ -63,21 +63,6 @@ export const FirstLoginPasswordModal: React.FC = () => {
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-xs font-bold text-gray-500 dark:text-zinc-400 uppercase tracking-wider mb-1.5">
-              Current / Temporary Password
-            </label>
-            <div className="relative">
-              <input
-                type="password"
-                placeholder="Enter temporary password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-gray-200 dark:border-zinc-800 bg-gray-50 dark:bg-zinc-950/50 text-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-desktime-green outline-none transition"
-              />
-              <KeyRound className="w-4 h-4 text-gray-400 absolute left-3.5 top-3" />
-            </div>
-          </div>
 
           <div>
             <label className="block text-xs font-bold text-gray-500 dark:text-zinc-400 uppercase tracking-wider mb-1.5">

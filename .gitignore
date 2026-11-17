@@ -24,6 +24,7 @@ yarn-error.log*
 # Binaries and executables
 cloudflared.exe
 *.exe
+*.tar.gz
 
 # OS generated
 .DS_Store

@@ -46,7 +46,7 @@ interface ActiveUser {
   lastHeartbeat: string;
   desktopInstalled?: boolean;
   compliance?: {
-    code: 'ONLINE' | 'IDLE' | 'APP_STOPPED' | 'APP_MISSING' | 'NEVER_INSTALLED' | 'OFF_DUTY';
+    code: 'ONLINE' | 'IDLE' | 'APP_STOPPED' | 'APP_TERMINATED' | 'APP_CRASHED' | 'ON_BREAK' | 'APP_MISSING' | 'NEVER_INSTALLED' | 'OFF_DUTY';
     label: string;
     severity: 'success' | 'warning' | 'danger' | 'neutral';
     detail: string;
@@ -223,19 +223,20 @@ export const Dashboard: React.FC = () => {
     .filter((emp) => emp.role !== 'ADMIN')
     .filter((emp) => {
       if (filterTab === 'ACTIVE') {
-        return emp.status === 'TRACKING' || emp.status === 'IDLE';
+        return (emp.status === 'TRACKING' || emp.status === 'IDLE') && emp.compliance?.code !== 'OFF_DUTY';
       }
       if (filterTab === 'TAMPER') {
         return (
           emp.compliance?.code === 'APP_STOPPED' ||
-          emp.compliance?.code === 'APP_MISSING'
+          emp.compliance?.code === 'APP_MISSING' ||
+          emp.compliance?.code === 'APP_TERMINATED'
         );
       }
       if (filterTab === 'NEVER_INSTALLED') {
         return emp.compliance?.code === 'NEVER_INSTALLED';
       }
       if (filterTab === 'OFF_DUTY') {
-        return emp.compliance?.code === 'OFF_DUTY';
+        return emp.compliance?.code === 'OFF_DUTY' || emp.status === 'OFFLINE';
       }
       return true;
     })
@@ -714,7 +715,7 @@ export const Dashboard: React.FC = () => {
               <div className="flex items-center justify-between text-xs font-semibold mb-2 text-gray-600 dark:text-zinc-300">
                 <span>Fleet Compliance Overview</span>
                 <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">
-                  {activePct}% Active on Shift
+                  {activePct}% {summaryStats?.workingNow ? 'Active on Shift' : (activeCount > 0 ? 'App Connected (Off-Duty / Away)' : 'Fleet Idle / Off-Duty')}
                 </span>
               </div>
               <div className="h-3 w-full bg-gray-200 dark:bg-zinc-700 rounded-full overflow-hidden flex">

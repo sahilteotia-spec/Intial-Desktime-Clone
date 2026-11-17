@@ -107,6 +107,14 @@ function calculateAppCompliance(user: any, settings: any, live?: any, crashData?
   }
 
   if (live && live.status === 'IDLE') {
+    if (!live.clockInTime) {
+      return {
+        code: 'OFF_DUTY',
+        label: 'Off-Duty (Not Clocked In)',
+        severity: 'neutral',
+        detail: 'Desktop app running, employee is off-duty',
+      };
+    }
     return {
       code: 'IDLE',
       label: 'Away / Idle',

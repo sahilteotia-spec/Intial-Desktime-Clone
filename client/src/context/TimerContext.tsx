@@ -121,6 +121,11 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
       if (electronAPI.onAutoClockIn) {
         electronAPI.onAutoClockIn(async () => {
+          const day = new Date().getDay();
+          if (day === 0 || day === 6) {
+            console.log('🛑 [TimerContext] Auto clock-in blocked: Saturday / Sunday weekend.');
+            return;
+          }
           const wasManuallyPausedToday = localStorage.getItem(`desktime_user_paused_${user?.id}`) === new Date().toDateString();
           if (wasManuallyPausedToday) {
             console.log('⏸️ [TimerContext] Auto clock-in ignored because user manually paused tracking.');
@@ -334,22 +339,14 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             // Check if employee manually paused today
             const wasManuallyPausedToday = localStorage.getItem(`desktime_user_paused_${user?.id}`) === new Date().toDateString();
 
-            // If user is within working hours, has not manually paused today, and not clocked in, auto clock-in
-            if (user?.role !== 'ADMIN' && !isClockedIn && !wasManuallyPausedToday) {
-              const now = new Date();
-              const currentHours = now.getHours() + now.getMinutes() / 60;
-              const [startH, startM] = (data.settings.workStartHour || '09:00').split(':').map(Number);
-              const [endH, endM] = (data.settings.workEndHour || '20:00').split(':').map(Number);
-              const workStart = startH + (startM || 0) / 60;
-              const workEnd = endH + (endM || 0) / 60;
-              const inHours = workStart <= workEnd
-                ? (currentHours >= workStart && currentHours <= workEnd)
-                : (currentHours >= workStart || currentHours <= workEnd);
+            // On weekdays (Monday to Friday), auto-start attendance continuously (Core shift by day, Passive by night)
+            const now = new Date();
+            const day = now.getDay();
+            const isWeekend = day === 0 || day === 6;
 
-              if (inHours) {
-                console.log('⚡ [TimerContext] Within scheduled shift hours, auto-starting attendance...');
-                clockIn();
-              }
+            if (user?.role !== 'ADMIN' && !isClockedIn && !wasManuallyPausedToday && !isWeekend) {
+              console.log('⚡ [TimerContext] Weekday active, auto-starting attendance...');
+              clockIn();
             }
           }
         }

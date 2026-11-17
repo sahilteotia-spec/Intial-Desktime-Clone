@@ -41,7 +41,7 @@ export class EmailService {
     durationOfflineMinutes?: number;
   }) {
     const timeFormatted = data.incidentTime.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
-    const subject = `🚨 ALERT: DeskTime Agent Terminated - ${data.employeeName}`;
+    const subject = `🚨 ALERT: SR TRACK Agent Terminated - ${data.employeeName}`;
     
     const htmlContent = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
@@ -65,7 +65,7 @@ export class EmailService {
             </tr>
             <tr style="border-bottom: 1px solid #f1f5f9;">
               <td style="padding: 10px 0; color: #64748b; font-weight: bold;">Last Active App:</td>
-              <td style="padding: 10px 0; color: #0f172a;">${data.lastApp || 'Unknown'} ${data.lastWindowTitle ? `— "${data.lastWindowTitle}"` : ''}</td>
+              <td style="padding: 10px 0; color: #0f172a;">${data.lastApp || 'Unknown'}${data.lastWindowTitle ? ` — "${data.lastWindowTitle}"` : ''}</td>
             </tr>
             <tr style="border-bottom: 1px solid #f1f5f9;">
               <td style="padding: 10px 0; color: #64748b; font-weight: bold;">Probable Cause:</td>
@@ -79,7 +79,7 @@ export class EmailService {
           </div>
         </div>
         <div style="background-color: #f8fafc; padding: 14px 24px; text-align: center; font-size: 12px; color: #94a3b8;">
-          DeskTime Clone • Steady Rabbit Automated Security Monitor
+          SR TRACK • Steady Rabbit Automated Security Monitor
         </div>
       </div>
     `;
@@ -123,7 +123,7 @@ export class EmailService {
     incidentTime: Date;
   }) {
     const timeFormatted = data.incidentTime.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
-    const subject = `⚠️ CRASH ALERT: DeskTime Agent Error - ${data.employeeName}`;
+    const subject = `⚠️ CRASH ALERT: SR TRACK Error - ${data.employeeName}`;
 
     console.log(`\n=============================================================`);
     console.log(`📧 [CRASH EMAIL ALERT TRIGGERED TO ${ALERT_EMAIL}]`);
@@ -141,7 +141,7 @@ export class EmailService {
           subject,
           html: `
             <div style="font-family: Arial, sans-serif; padding: 20px;">
-              <h2 style="color: #d97706;">⚠️ DeskTime Agent Encountered a Crash</h2>
+              <h2 style="color: #d97706;">⚠️ SR TRACK Encountered a Crash</h2>
               <p>Employee: <strong>${data.employeeName}</strong> (${data.employeeEmail})</p>
               <p>Time: ${timeFormatted}</p>
               <p>Error: <code>${data.errorMessage}</code></p>

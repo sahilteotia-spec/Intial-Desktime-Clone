@@ -39,9 +39,11 @@ function readConfig() {
   return null;
 }
 
-// Check if currently within Shift Hours (09:00 - 20:00)
+// Check if currently within Shift Hours (09:00 - 20:00) on Weekdays
 function isShiftHours() {
   const now = new Date();
+  const day = now.getDay();
+  if (day === 0 || day === 6) return false; // Completely stopped on Saturdays and Sundays
   const currentHours = now.getHours() + now.getMinutes() / 60;
   return currentHours >= 9 && currentHours <= 20;
 }
@@ -49,7 +51,7 @@ function isShiftHours() {
 function isAppRunning() {
   try {
     const stdout = execSync('tasklist /NH', { encoding: 'utf8', windowsHide: true });
-    const isPackagedRunning = stdout.includes('Steady Rabbit.exe');
+    const isPackagedRunning = stdout.includes('SR TRACK.exe') || stdout.includes('Steady Rabbit.exe');
     const isDevRunning = stdout.includes('electron.exe');
     return isPackagedRunning || isDevRunning;
   } catch (err) {

@@ -6,7 +6,23 @@ const { execSync } = require('child_process');
 // Disable hardware acceleration to eliminate black screen bugs on Windows
 app.disableHardwareAcceleration();
 
-const PUBLIC_SERVER_URL = 'https://chan-concentration-maker-beliefs.trycloudflare.com';
+// Enforce single instance - strictly prevent duplicate app processes and multiple tray icons
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  console.log('⚠️ [Steady Rabbit] Another instance is already running. Exiting duplicate...');
+  app.quit();
+  process.exit(0);
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
+const PUBLIC_SERVER_URL = 'https://steadyrabbit.duckdns.org';
 const API_BASE = app.isPackaged ? PUBLIC_SERVER_URL : (process.env.API_BASE || 'http://localhost:5000');
 const WEB_URL = app.isPackaged ? PUBLIC_SERVER_URL : (process.env.WEB_URL || 'http://localhost:5173');
 
@@ -18,6 +34,7 @@ let isClockedIn = false;
 let userManuallyPaused = false;
 let isOnBreak = false;
 let trackingInterval = null;
+let offlineLogQueue = [];
 
 // Persistent local config path for session token and auto-login
 const configPath = path.join(app.getPath('userData'), 'steady_rabbit_config.json');
@@ -28,9 +45,9 @@ function showDesktopNotification(title, body) {
     const { Notification } = require('electron');
     if (Notification.isSupported()) {
       new Notification({
-        title: title || 'Steady Rabbit',
+        title: title || 'SR TRACK',
         body: body || '',
-        icon: path.join(__dirname, 'assets', 'icon.jpg'),
+        icon: path.join(__dirname, 'assets', 'icon.png'),
       }).show();
     }
   } catch (e) {
@@ -38,9 +55,19 @@ function showDesktopNotification(title, body) {
   }
 }
 
+let lastCrashReportTimestamp = 0;
+
 // Global Crash Reporting to Backend
 async function reportCrashToServer(error, type = 'uncaughtException') {
   try {
+    const now = Date.now();
+    // Throttle client crash reports to at most 1 every 10 minutes
+    if (now - lastCrashReportTimestamp < 10 * 60 * 1000) {
+      console.warn('Crash report throttled locally (reported within last 10m).');
+      return;
+    }
+    lastCrashReportTimestamp = now;
+
     const errorDetails = {
       reason: `${type}: ${error?.message || error}`,
       stack: error?.stack || String(error),
@@ -265,19 +292,50 @@ function parseAppDetails(title) {
 const SENSITIVE_PATTERNS = [
   'bank',
   'netbanking',
+  'banking',
+  'hdfc',
+  'icici',
+  'sbi',
+  'state bank',
+  'axis bank',
+  'kotak',
+  'pnb',
+  'punjab national',
+  'bank of baroda',
+  'canara bank',
+  'citi bank',
+  'citibank',
+  'chase',
+  'wells fargo',
+  'hsbc',
+  'barclays',
   'paypal',
   'stripe',
+  'razorpay',
+  'paytm',
+  'phonepe',
+  'gpay',
+  'google pay',
+  'cred',
   'credit card',
+  'debit card',
+  'cvv',
   'checkout',
+  'payment gateway',
   '1password',
   'bitwarden',
   'lastpass',
   'keepass',
   'password',
-  'incognito',
-  'private browsing',
+  'passwords',
   'authenticator',
   'two-factor',
+  '2fa',
+  'mfa',
+  'otp',
+  'incognito',
+  'private browsing',
+  'inprivate',
   'login - google accounts',
 ];
 
@@ -287,8 +345,17 @@ function isSensitiveWindow(title) {
   return SENSITIVE_PATTERNS.some((pattern) => lower.includes(pattern));
 }
 
+function isWeekend() {
+  const day = new Date().getDay();
+  return day === 0 || day === 6; // Sunday (0) or Saturday (6)
+}
+
 // Screenshot capturing & upload utility
 async function captureAndUploadScreenshot() {
+  if (isWeekend()) {
+    return;
+  }
+
   if (!isClockedIn || !token) return;
 
   if (isOnBreak) {
@@ -296,15 +363,9 @@ async function captureAndUploadScreenshot() {
     return;
   }
 
-  // Passive time check: outside core shift hours, screenshots disabled for personal privacy
-  if (!isShiftActive()) {
-    console.log(`🌙 [Steady Rabbit Privacy] Passive Time / Outside Shift (${trackingSettings.workStartHour || '09:00'} - ${trackingSettings.workEndHour || '20:00'}). Screenshots disabled for privacy.`);
-    return;
-  }
-
   const currentTitle = getActiveWindowTitle();
   if (isSensitiveWindow(currentTitle)) {
-    console.log(`🛡️ [Steady Rabbit Privacy] Sensitive window detected ("${currentTitle}"). Skipping screenshot capture.`);
+    console.log(`🛡️ [Steady Rabbit Security Shield] Sensitive window detected ("${currentTitle}"). Skipping screenshot capture.`);
     return;
   }
 
@@ -379,27 +440,47 @@ async function fetchTrackingSettings() {
   }
 }
 
-// Shift hours check (Dynamic from server settings, supports standard & overnight shifts)
-function isWithinWorkingHours() {
+// Core Shift hours check (Dynamic from server settings, default 09:00 - 20:00 Monday to Friday)
+function isCoreShiftActive() {
   const now = new Date();
+  const day = now.getDay();
+  // Saturday (6) and Sunday (0) are weekends -> Always treated as Passive Time
+  if (day === 0 || day === 6) {
+    return false;
+  }
+
   const currentHours = now.getHours() + now.getMinutes() / 60;
   const [startH, startM] = (trackingSettings.workStartHour || '09:00').split(':').map(Number);
-  const [endH, endM] = (trackingSettings.workEndHour || '18:00').split(':').map(Number);
+  const [endH, endM] = (trackingSettings.workEndHour || '20:00').split(':').map(Number);
   const workStart = startH + (startM || 0) / 60;
   const workEnd = endH + (endM || 0) / 60;
 
   if (workStart <= workEnd) {
     return currentHours >= workStart && currentHours <= workEnd;
   } else {
-    // Overnight shift crossing midnight (e.g. 09:00 to 03:00, or 20:00 to 04:00)
+    // Overnight shift crossing midnight
     return currentHours >= workStart || currentHours <= workEnd;
   }
+}
+
+function isShiftActive() {
+  return isCoreShiftActive();
+}
+
+function isWithinWorkingHours() {
+  return isCoreShiftActive();
 }
 
 let screenshotTickCounter = 0;
 
 // Background window tracking loops
 function startTrackingLoop() {
+  if (isWeekend()) {
+    console.log('🛑 [Steady Rabbit] Saturday / Sunday weekend detected. Tracking is completely stopped.');
+    stopTrackingLoop();
+    return;
+  }
+
   if (trackingInterval) clearInterval(trackingInterval);
 
   console.log('🚀 [Steady Rabbit] Work tracking started...');
@@ -409,82 +490,110 @@ function startTrackingLoop() {
   captureAndUploadScreenshot();
 
   trackingInterval = setInterval(async () => {
-    if (!isClockedIn || !token) {
-      stopTrackingLoop();
-      return;
-    }
-
-    if (isOnBreak) {
-      console.log('☕ [Steady Rabbit Privacy] 30m break active. Window logging & screenshots suspended.');
-      return;
-    }
-
-    // Instant Lock Detection on Windows (freeze on Win+L immediately)
     try {
-      const idleState = powerMonitor.getSystemIdleState(1);
-      const title = getActiveWindowTitle();
-      const isScreenLocked =
-        idleState === 'locked' ||
-        title === 'Windows Default Lock Screen' ||
-        title === 'LogonUI' ||
-        title === 'Windows Logon User Interface Host';
-
-      if (isScreenLocked) {
-        console.log('🔒 [Steady Rabbit] Instant Lock Detected. Auto-pausing attendance immediately...');
-        triggerAutoClockOut('Workstation locked');
+      if (isWeekend()) {
+        console.log('🛑 [Steady Rabbit] Saturday / Sunday weekend reached. Auto-stopping tracking.');
+        triggerAutoClockOut('Weekend stop');
         return;
       }
-    } catch (e) {}
 
-    // Evening Passive Time safeguard: auto-pause after 15 minutes (900s) of inactivity outside core shift hours
-    if (!isShiftActive()) {
+      if (!isClockedIn || !token) {
+        stopTrackingLoop();
+        return;
+      }
+
+      if (isOnBreak) {
+        console.log('☕ [Steady Rabbit Privacy] 30m break active. Window logging & screenshots suspended.');
+        return;
+      }
+
+      // Instant Lock Detection on Windows (freeze on Win+L immediately)
       try {
-        const idleSec = powerMonitor.getSystemIdleTime();
-        if (idleSec >= 900) {
-          console.log(`🌙 [Passive Time] Auto-pausing attendance due to ${idleSec}s of inactivity outside core shift.`);
-          triggerAutoClockOut('Inactivity during evening passive time');
-          showDesktopNotification('Steady Rabbit (Passive Time)', 'Attendance paused due to 15 minutes of inactivity outside core shift.');
+        const idleState = powerMonitor.getSystemIdleState(1);
+        const title = getActiveWindowTitle();
+        const isScreenLocked =
+          idleState === 'locked' ||
+          title === 'Windows Default Lock Screen' ||
+          title === 'LogonUI' ||
+          title === 'Windows Logon User Interface Host';
+
+        if (isScreenLocked) {
+          console.log('🔒 [Steady Rabbit] Instant Lock Detected. Auto-pausing attendance immediately...');
+          triggerAutoClockOut('Workstation locked');
           return;
         }
       } catch (e) {}
-    }
 
-    const title = getActiveWindowTitle();
-    const { appName, category } = parseAppDetails(title);
+      // Evening Passive Time safeguard: auto-pause after 15 minutes (900s) of inactivity outside core shift hours
+      if (!isShiftActive()) {
+        try {
+          const idleSec = powerMonitor.getSystemIdleTime();
+          if (idleSec >= 900) {
+            console.log(`🌙 [Passive Time] Auto-pausing attendance due to ${idleSec}s of inactivity outside core shift.`);
+            triggerAutoClockOut('Inactivity during evening passive time');
+            showDesktopNotification('Steady Rabbit (Passive Time)', 'Attendance paused due to 15 minutes of inactivity outside core shift.');
+            return;
+          }
+        } catch (e) {}
+      }
 
-    console.log(`[Active Window] App: ${appName} | Category: ${category} | Title: "${title}"`);
+      const title = getActiveWindowTitle();
+      const { appName, category } = parseAppDetails(title);
 
-    // Submit activity log to server
-    try {
-      await fetch(`${API_BASE}/api/time/log-activities`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          logs: [
-            {
-              appName,
-              windowTitle: title,
-              url: '',
-              duration: 10, // 10 second log intervals
-              category,
-              timestamp: new Date().toISOString(),
-            },
-          ],
-        }),
-      });
-    } catch (err) {
-      console.warn('Tracker failed to submit logs:', err.message);
-    }
+      console.log(`[Active Window] App: ${appName} | Category: ${category} | Title: "${title}"`);
 
-    // Capture screenshot based on company settings (default 10 mins = 600s = 60 ticks)
-    const requiredTicks = Math.max(1, Math.round((trackingSettings.screenshotInterval || 600) / 10));
-    screenshotTickCounter++;
-    if (screenshotTickCounter >= requiredTicks) {
-      screenshotTickCounter = 0;
-      await captureAndUploadScreenshot();
+      // Queue log locally
+      const currentLog = {
+        appName,
+        windowTitle: title,
+        url: '',
+        duration: 10, // 10 second log intervals
+        category,
+        timestamp: new Date().toISOString(),
+      };
+      offlineLogQueue.push(currentLog);
+
+      // Submit activity logs with offline queue buffer resilience
+      try {
+        const logsToSend = [...offlineLogQueue];
+        const logRes = await fetch(`${API_BASE}/api/time/log-activities`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`,
+          },
+          body: JSON.stringify({ logs: logsToSend }),
+        });
+
+        if (logRes.ok) {
+          // Success: drop sent logs from queue
+          offlineLogQueue = offlineLogQueue.slice(logsToSend.length);
+          if (logsToSend.length > 1) {
+            console.log(`📡 [Offline Recovery] Flushed ${logsToSend.length} queued logs to server!`);
+          }
+        } else {
+          console.warn('Server returned non-200 for activity logs, retaining offline queue.');
+          if (offlineLogQueue.length > 360) {
+            offlineLogQueue = offlineLogQueue.slice(-360);
+          }
+        }
+      } catch (err) {
+        console.warn('Network offline, buffered activity log locally. Total queued:', offlineLogQueue.length);
+        // Retain up to 1 hour of offline buffer (360 logs * 10s = 3600s = 1 hour)
+        if (offlineLogQueue.length > 360) {
+          offlineLogQueue = offlineLogQueue.slice(-360);
+        }
+      }
+
+      // Capture screenshot based on company settings (default 10 mins = 600s = 60 ticks)
+      const requiredTicks = Math.max(1, Math.round((trackingSettings.screenshotInterval || 600) / 10));
+      screenshotTickCounter++;
+      if (screenshotTickCounter >= requiredTicks) {
+        screenshotTickCounter = 0;
+        await captureAndUploadScreenshot();
+      }
+    } catch (tickErr) {
+      console.error('⚠️ [Steady Rabbit] Error during tracking interval tick:', tickErr.message);
     }
   }, 10000);
 }
@@ -499,6 +608,10 @@ function stopTrackingLoop() {
 
 // Automatic Clock-In / Clock-Out Server API Calls
 async function triggerAutoClockIn() {
+  if (isWeekend()) {
+    console.log('🛑 [Steady Rabbit] Saturday / Sunday weekend detected. Auto clock-in is completely stopped.');
+    return;
+  }
   if (!token || isClockedIn) return;
   try {
     console.log('⚡ [Steady Rabbit] Triggering Automatic Clock-In...');
@@ -555,8 +668,8 @@ function createWindow() {
     height: 800,
     resizable: true,
     maximizable: true,
-    title: 'Steady Rabbit',
-    icon: path.join(__dirname, 'assets', 'icon.jpg'),
+    title: 'SR TRACK',
+    icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -707,7 +820,7 @@ function updateTrayStatus() {
 }
 
 function createTray() {
-  const iconPath = path.join(__dirname, 'assets', 'icon.jpg');
+  const iconPath = path.join(__dirname, 'assets', 'icon.png');
   const hasIcon = fs.existsSync(iconPath);
 
   tray = new Tray(hasIcon ? iconPath : path.join(__dirname, 'preload.js'));
@@ -838,7 +951,7 @@ app.whenReady().then(async () => {
   powerMonitor.on('resume', async () => {
     console.log('☀️ [PowerMonitor] Laptop resumed / lid opened. Checking auto-attendance resume...');
     await fetchTrackingSettings();
-    if (userRole !== 'ADMIN' && isWithinWorkingHours() && !userManuallyPaused) {
+    if (!isWeekend() && userRole !== 'ADMIN' && !userManuallyPaused) {
       triggerAutoClockIn();
     }
   });
@@ -851,7 +964,7 @@ app.whenReady().then(async () => {
   powerMonitor.on('unlock-screen', async () => {
     console.log('🔓 [PowerMonitor] Screen unlocked. Resuming tracking...');
     await fetchTrackingSettings();
-    if (userRole !== 'ADMIN' && isWithinWorkingHours() && !userManuallyPaused) {
+    if (!isWeekend() && userRole !== 'ADMIN' && !userManuallyPaused) {
       triggerAutoClockIn();
     }
   });
@@ -859,8 +972,8 @@ app.whenReady().then(async () => {
   createWindow();
   createTray();
 
-  // 6. If we have a saved token, employee role, and during work hours, auto-start attendance
-  if (token && userRole !== 'ADMIN' && isWithinWorkingHours() && !userManuallyPaused) {
+  // 6. If we have a saved token, employee role, weekday, and not manually paused, auto-start attendance
+  if (!isWeekend() && token && userRole !== 'ADMIN' && !userManuallyPaused) {
     triggerAutoClockIn();
   }
 

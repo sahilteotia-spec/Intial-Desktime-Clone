@@ -1,5 +1,5 @@
 {
-  "name": "desktime-agent",
+  "name": "sr-track",
   "version": "1.0.0",
   "description": "Desktop tracking companion agent for Steady Rabbit",
   "main": "main.js",
@@ -9,12 +9,13 @@
     "dist": "electron-builder --win"
   },
   "build": {
-    "appId": "com.desktime.agent",
-    "productName": "Steady Rabbit",
+    "appId": "com.steadyrabbit.srtrack",
+    "productName": "SR TRACK",
     "directories": {
       "output": "dist"
     },
     "win": {
+      "icon": "assets/icon.ico",
       "target": [
         "nsis"
       ],
@@ -26,10 +27,11 @@
       "allowToChangeInstallationDirectory": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "DeskTime Agent"
+      "shortcutName": "SR TRACK",
+      "artifactName": "SR TRACK.exe"
     }
   },
-  "author": "Sahil Teotia",
+  "author": "Steady Rabbit",
   "license": "ISC",
   "devDependencies": {
     "electron": "^31.0.0",
