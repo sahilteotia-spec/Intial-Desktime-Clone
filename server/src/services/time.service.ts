@@ -15,16 +15,28 @@ export interface UserActiveState {
   currentEntryId: string | null;
   status: 'TRACKING' | 'IDLE' | 'OFFLINE';
   lastHeartbeat: string;
+  locationFlagged?: boolean;
+  clockInLatitude?: number;
+  clockInLongitude?: number;
+  clockOutLatitude?: number;
+  clockOutLongitude?: number;
+  locationSource?: string;
 }
 
 export class TimeService {
-  static async clockIn(userId: string, timestamp: Date = new Date()) {
+  static async clockIn(
+    userId: string,
+    timestamp: Date = new Date(),
+    latitude?: number,
+    longitude?: number,
+    locationSource?: string
+  ) {
     const user = await prisma.user.findUnique({
       where: { id: userId },
     });
     if (!user) throw new AppError('User not found', 404);
 
-    const attendance = await timeTrackingProvider.clockIn(userId, timestamp);
+    const attendance = await timeTrackingProvider.clockIn(userId, timestamp, latitude, longitude, locationSource);
 
     // Create a default time entry for general work when clocking in
     const defaultProject = await prisma.project.findFirst({ where: { name: 'Internal' } });
@@ -45,6 +57,10 @@ export class TimeService {
       currentTask: defaultTask ? { id: defaultTask.id, name: defaultTask.name } : null,
       currentEntryId: timeEntry.id,
       status: 'TRACKING',
+      locationFlagged: attendance.locationFlagged,
+      clockInLatitude: attendance.clockInLatitude || undefined,
+      clockInLongitude: attendance.clockInLongitude || undefined,
+      locationSource: (attendance as any).locationSource || locationSource || 'ISP_IP',
     });
 
     // Audit log
@@ -59,8 +75,8 @@ export class TimeService {
     return { attendance, activeEntry: timeEntry };
   }
 
-  static async clockOut(userId: string, timestamp: Date = new Date()) {
-    const attendance = await timeTrackingProvider.clockOut(userId, timestamp);
+  static async clockOut(userId: string, timestamp: Date = new Date(), latitude?: number, longitude?: number) {
+    const attendance = await timeTrackingProvider.clockOut(userId, timestamp, latitude, longitude);
 
     // Terminate any running time entries
     await prisma.timeEntry.updateMany({
@@ -194,6 +210,11 @@ export class TimeService {
         currentEntryId: activeEntry?.id || null,
         status: activeEntry ? (activeEntry.isIdle ? 'IDLE' : 'TRACKING') : 'OFFLINE',
         lastHeartbeat: new Date().toISOString(),
+        locationFlagged: attendance ? attendance.locationFlagged : false,
+        clockInLatitude: attendance?.clockInLatitude || undefined,
+        clockInLongitude: attendance?.clockInLongitude || undefined,
+        clockOutLatitude: attendance?.clockOutLatitude || undefined,
+        clockOutLongitude: attendance?.clockOutLongitude || undefined,
       };
 
       // Apply initial updates

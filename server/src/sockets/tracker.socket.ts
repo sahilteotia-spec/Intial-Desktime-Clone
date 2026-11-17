@@ -1,6 +1,7 @@
 import { Server, Socket } from 'socket.io';
 import { TimeService } from '../services/time.service';
 import redis from '../config/redis';
+import prisma from '../config/db';
 
 // Keep track of socket-to-user mappings in memory for quick lookups on disconnect
 const socketToUserMap = new Map<string, string>();
@@ -40,6 +41,16 @@ export const initSocketHandler = (io: Server) => {
       // Broadcast new active user lists to admins
       const activeUsers = await TimeService.getOnlineUsers();
       io.to('admins').emit('active_users_update', activeUsers);
+
+      // Persist desktop ping to PostgreSQL
+      prisma.user.update({
+        where: { id: data.userId },
+        data: {
+          lastDesktopPing: new Date(),
+          desktopInstalled: true,
+          desktopStatus: data.status,
+        },
+      }).catch(() => {});
     });
 
     // Handle user manual updates (such as clock-in/out triggers)
@@ -68,6 +79,27 @@ export const initSocketHandler = (io: Server) => {
             // Cache as OFFLINE for a short while, then let it expire
             await redis.set(key, JSON.stringify(state), 'EX', 10);
           }
+
+          // Persist app disconnect to database
+          const closedAt = new Date();
+          prisma.user.update({
+            where: { id: userId },
+            data: {
+              desktopStatus: 'OFFLINE',
+              desktopClosedAt: closedAt,
+            },
+          }).catch(() => {});
+
+          // Auto-close any active time entry so phantom hours are not accumulated while app is closed
+          prisma.timeEntry.updateMany({
+            where: {
+              userId,
+              endTime: null,
+            },
+            data: {
+              endTime: closedAt,
+            },
+          }).catch(() => {});
 
           // Push updated offline state to admins
           const activeUsers = await TimeService.getOnlineUsers();

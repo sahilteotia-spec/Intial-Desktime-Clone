@@ -20,7 +20,7 @@ const loginSchema = z.object({
 });
 
 const changePasswordSchema = z.object({
-  oldPassword: z.string(),
+  oldPassword: z.string().optional(),
   newPassword: z.string().min(6, 'New password must be at least 6 characters'),
 });
 
@@ -102,6 +102,7 @@ export class AuthController {
       res.status(200).json({
         status: 'success',
         accessToken,
+        refreshToken,
         user: {
           id: user.id,
           email: user.email,
@@ -109,6 +110,7 @@ export class AuthController {
           lastName: user.lastName,
           role: user.role.name,
           avatarUrl: user.avatarUrl,
+          mustChangePassword: user.mustChangePassword,
         },
       });
     } catch (err) {
@@ -136,6 +138,7 @@ export class AuthController {
       res.status(200).json({
         status: 'success',
         accessToken,
+        refreshToken: newRefreshToken,
       });
     } catch (err) {
       res.clearCookie('refreshToken');
@@ -191,6 +194,7 @@ export class AuthController {
           role: user.role.name,
           avatarUrl: user.avatarUrl,
           team: user.team ? { id: user.team.id, name: user.team.name } : null,
+          mustChangePassword: user.mustChangePassword,
         },
       });
     } catch (err) {
@@ -246,7 +250,10 @@ export class AuthController {
       const passwordHash = await AuthService.hashPassword(password);
       await prisma.user.update({
         where: { email },
-        data: { passwordHash },
+        data: {
+          passwordHash,
+          mustChangePassword: false,
+        },
       });
 
       // Clear refresh tokens
@@ -277,15 +284,32 @@ export class AuthController {
         throw new AppError('User not found', 404);
       }
 
-      const match = await bcrypt.compare(body.oldPassword, user.passwordHash);
-      if (!match) {
-        throw new AppError('Incorrect old password', 400);
+      // If user is not in forced-change mode, require and verify old password
+      if (!user.mustChangePassword) {
+        if (!body.oldPassword) {
+          throw new AppError('Current password is required', 400);
+        }
+        const match = await bcrypt.compare(body.oldPassword, user.passwordHash);
+        if (!match) {
+          throw new AppError('Incorrect current password', 400);
+        }
+      } else {
+        // In forced change mode, if user entered their temp/old password, verify it
+        if (body.oldPassword) {
+          const match = await bcrypt.compare(body.oldPassword, user.passwordHash);
+          if (!match) {
+            throw new AppError('Current temporary password does not match', 400);
+          }
+        }
       }
 
       const newHash = await AuthService.hashPassword(body.newPassword);
       await prisma.user.update({
         where: { id: user.id },
-        data: { passwordHash: newHash },
+        data: {
+          passwordHash: newHash,
+          mustChangePassword: false,
+        },
       });
 
       // Log action

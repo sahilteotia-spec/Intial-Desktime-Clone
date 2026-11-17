@@ -4,6 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { TimeController } from '../controllers/time.controller';
 import { authenticate } from '../middleware/auth';
+import prisma from '../config/db';
 
 const router = Router();
 
@@ -18,9 +19,22 @@ const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     cb(null, uploadDir);
   },
-  filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-    cb(null, 'screenshot-' + uniqueSuffix + path.extname(file.originalname));
+  filename: async (req, file, cb) => {
+    try {
+      const userId = req.user?.userId;
+      let userName = 'User';
+      if (userId) {
+        const user = await prisma.user.findUnique({ where: { id: userId } });
+        if (user) {
+          userName = `${user.firstName}_${user.lastName}`.replace(/[^a-zA-Z0-9_]/g, '');
+        }
+      }
+      const todayStr = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+      const timeStr = new Date().toTimeString().split(' ')[0].replace(/:/g, '-'); // HH-MM-SS
+      cb(null, `${userName}_${todayStr}_${timeStr}${path.extname(file.originalname)}`);
+    } catch (err: any) {
+      cb(err instanceof Error ? err : new Error(String(err)), file.originalname);
+    }
   },
 });
 
@@ -38,6 +52,9 @@ const upload = multer({
   },
 });
 
+// Public settings endpoint (allows desktop client and agents to inspect shift hours)
+router.get('/settings/tracking', TimeController.getTrackingSettings);
+
 // All time tracking routes require authentication
 router.use(authenticate);
 
@@ -45,10 +62,11 @@ router.post('/clock-in', TimeController.clockIn);
 router.post('/clock-out', TimeController.clockOut);
 router.post('/track', TimeController.track);
 router.post('/activity-logs', TimeController.logActivities);
+router.post('/log-activities', TimeController.logActivities);
 router.post('/sync', TimeController.syncOfflineData);
 router.post('/screenshots', upload.single('screenshot'), TimeController.uploadScreenshot);
 router.get('/status', TimeController.getStatus);
 router.get('/projects', TimeController.getProjects);
-router.get('/settings/tracking', TimeController.getTrackingSettings);
+router.post('/report-crash', TimeController.reportCrash);
 
 export default router;

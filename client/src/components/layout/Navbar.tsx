@@ -33,7 +33,7 @@ export const Navbar: React.FC<NavbarProps> = ({ sidebarOpen, setSidebarOpen }) =
             <Link to="/dashboard" className="flex ms-2 md:me-24">
               <Clock className="w-8 h-8 text-desktime-green me-2 animate-pulse" />
               <span className="self-center text-xl font-bold sm:text-2xl whitespace-nowrap text-gray-900 dark:text-white">
-                DeskTime<span className="text-desktime-green">Clone</span>
+                Steady<span className="text-desktime-green">Rabbit</span>
               </span>
             </Link>
 

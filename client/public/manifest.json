@@ -1,0 +1,18 @@
+{
+  "short_name": "DeskTime Clone",
+  "name": "DeskTime Clone - Productivity Tracking",
+  "description": "Desktop productivity and time-tracking client application.",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "start_url": "/",
+  "background_color": "#0a0d16",
+  "theme_color": "#3ca95a",
+  "display": "standalone",
+  "orientation": "portrait"
+}

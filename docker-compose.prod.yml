@@ -1,0 +1,69 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: desktime-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgrespassword}
+      POSTGRES_DB: ${POSTGRES_DB:-desktime}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - desktime-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: desktime-redis
+    restart: always
+    volumes:
+      - redis_data:/data
+    networks:
+      - desktime-network
+
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: desktime-server
+    restart: always
+    environment:
+      PORT: 5000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgrespassword}@postgres:5432/${POSTGRES_DB:-desktime}?schema=public
+      REDIS_URL: redis://redis:6379
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-supersecretaccesstokensecretkey123!@#}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-supersecretrefreshtokensecretkey123!@#}
+      NODE_ENV: production
+      CLIENT_URL: ${CLIENT_URL:-http://localhost}
+      ADMIN_ALERT_EMAIL: ${ADMIN_ALERT_EMAIL:-sahilteotia935@gmail.com}
+    depends_on:
+      - postgres
+      - redis
+    volumes:
+      - uploads_data:/app/uploads
+    networks:
+      - desktime-network
+
+  client:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    container_name: desktime-client
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      - server
+    networks:
+      - desktime-network
+
+volumes:
+  postgres_data:
+  redis_data:
+  uploads_data:
+
+networks:
+  desktime-network:
+    driver: bridge

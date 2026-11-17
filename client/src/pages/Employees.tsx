@@ -13,6 +13,16 @@ import {
   Search,
   Check,
   X,
+  Camera,
+  Clock,
+  Copy,
+  Sparkles,
+  CheckCircle2,
+  ShieldAlert,
+  AlertTriangle,
+  Laptop,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -27,6 +37,16 @@ interface Employee {
   teamId: string | null;
   isActive: boolean;
   avatarUrl: string | null;
+  mustChangePassword?: boolean;
+  desktopInstalled?: boolean;
+  lastDesktopPing?: string | null;
+  desktopStatus?: string | null;
+  compliance?: {
+    code: 'ONLINE' | 'IDLE' | 'APP_STOPPED' | 'APP_TERMINATED' | 'APP_CRASHED' | 'ON_BREAK' | 'APP_MISSING' | 'NEVER_INSTALLED' | 'OFF_DUTY';
+    label: string;
+    severity: 'success' | 'warning' | 'danger' | 'neutral';
+    detail: string;
+  };
   createdAt: string;
 }
 
@@ -41,7 +61,14 @@ interface Team {
 }
 
 export const Employees: React.FC = () => {
-  const { fetchWithAuth } = useAuth();
+  const { fetchWithAuth, accessToken } = useAuth();
+
+  const getAuthenticatedImageUrl = (url: string) => {
+    if (!url) return '';
+    if (!accessToken) return url;
+    const separator = url.includes('?') ? '&' : '?';
+    return `${url}${separator}token=${encodeURIComponent(accessToken)}`;
+  };
 
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
@@ -53,6 +80,34 @@ export const Employees: React.FC = () => {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isPasswordOpen, setIsPasswordOpen] = useState(false);
+  const [isScreenshotsOpen, setIsScreenshotsOpen] = useState(false);
+  const [selectedEmpForScreenshots, setSelectedEmpForScreenshots] = useState<Employee | null>(null);
+  const [screenshots, setScreenshots] = useState<{ id: string; imageUrl: string; appName?: string | null; isBlurred: boolean; timestamp: string }[]>([]);
+  const [screenshotDate, setScreenshotDate] = useState(new Date().toISOString().split('T')[0]);
+  const [isLoadingScreenshots, setIsLoadingScreenshots] = useState(false);
+  const [activeLightboxImage, setActiveLightboxImage] = useState<{ url: string; isBlurred: boolean; appName?: string | null; timestamp?: string } | null>(null);
+
+  const fetchEmployeeScreenshots = async (userId: string, date: string) => {
+    setIsLoadingScreenshots(true);
+    try {
+      const res = await fetchWithAuth(`/api/admin/screenshots?userId=${userId}&date=${date}`);
+      if (res.ok) {
+        const data = await res.json();
+        setScreenshots(data.screenshots);
+      }
+    } catch (err) {
+      console.error('Error fetching screenshots:', err);
+      toast.error('Failed to load screenshots');
+    } finally {
+      setIsLoadingScreenshots(false);
+    }
+  };
+
+  useEffect(() => {
+    if (selectedEmpForScreenshots) {
+      fetchEmployeeScreenshots(selectedEmpForScreenshots.id, screenshotDate);
+    }
+  }, [selectedEmpForScreenshots, screenshotDate]);
   
   // Active Form States
   const [activeEmp, setActiveEmp] = useState<Employee | null>(null);
@@ -67,6 +122,19 @@ export const Employees: React.FC = () => {
 
   // Password reset input
   const [newPassword, setNewPassword] = useState('');
+
+  // Post-action credential display
+  const [createdCreds, setCreatedCreds] = useState<{ email: string; tempPass: string; name: string } | null>(null);
+  const [resetCreds, setResetCreds] = useState<{ email: string; tempPass: string; name: string } | null>(null);
+
+  const generateRandomPassword = () => {
+    const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let pass = 'Pass@';
+    for (let i = 0; i < 4; i++) {
+      pass += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return pass;
+  };
 
   const fetchEmployeesData = async () => {
     setIsLoading(true);
@@ -110,7 +178,7 @@ export const Employees: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email,
-          password,
+          password: password ? password.trim() : undefined,
           firstName,
           lastName,
           roleId,
@@ -120,6 +188,12 @@ export const Employees: React.FC = () => {
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || 'Creation failed');
+
+      setCreatedCreds({
+        email,
+        tempPass: data.tempPassword || password || 'Assigned Password',
+        name: `${firstName} ${lastName}`,
+      });
 
       toast.success('Employee created successfully.');
       setIsCreateOpen(false);
@@ -195,10 +269,17 @@ export const Employees: React.FC = () => {
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || 'Reset failed');
 
+      setResetCreds({
+        email: activeEmp.email,
+        tempPass: newPassword,
+        name: `${activeEmp.firstName} ${activeEmp.lastName}`,
+      });
+
       toast.success(`Password reset for ${activeEmp.firstName}.`);
       setIsPasswordOpen(false);
       setNewPassword('');
       setActiveEmp(null);
+      fetchEmployeesData();
     } catch (err: any) {
       toast.error(err.message || 'Failed to reset password');
     }
@@ -294,6 +375,7 @@ export const Employees: React.FC = () => {
                   <th scope="col" className="px-6 py-4">Employee</th>
                   <th scope="col" className="px-6 py-4">Role</th>
                   <th scope="col" className="px-6 py-4">Department / Team</th>
+                  <th scope="col" className="px-6 py-4">Desktop App</th>
                   <th scope="col" className="px-6 py-4">Status</th>
                   <th scope="col" className="px-6 py-4">Joined Date</th>
                   <th scope="col" className="px-6 py-4 text-right">Actions</th>
@@ -308,7 +390,18 @@ export const Employees: React.FC = () => {
                         {emp.lastName[0]}
                       </div>
                       <div className="truncate">
-                        <p>{emp.firstName} {emp.lastName}</p>
+                        <div className="flex items-center gap-2">
+                          <p>{emp.firstName} {emp.lastName}</p>
+                          {emp.mustChangePassword && (
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-900/40"
+                              title="Employee must change password upon next login"
+                            >
+                              <ShieldAlert className="w-3 h-3" />
+                              Setup Pending
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs font-normal text-gray-400">{emp.email}</p>
                       </div>
                     </td>
@@ -324,6 +417,41 @@ export const Employees: React.FC = () => {
                     </td>
                     <td className="px-6 py-4 font-medium text-gray-700 dark:text-zinc-300">
                       {emp.team ? emp.team.name : 'No Team'}
+                    </td>
+                    <td className="px-6 py-4">
+                      {emp.compliance ? (
+                        <div className="flex flex-col gap-0.5">
+                          {emp.compliance.severity === 'danger' && (
+                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-500/20">
+                              <ShieldAlert className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                              {emp.compliance.label}
+                            </span>
+                          )}
+                          {emp.compliance.severity === 'warning' && (
+                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400 border border-amber-500/20">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                              {emp.compliance.label}
+                            </span>
+                          )}
+                          {emp.compliance.severity === 'success' && (
+                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-500/20">
+                              <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                              {emp.compliance.label}
+                            </span>
+                          )}
+                          {emp.compliance.severity === 'neutral' && (
+                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300">
+                              <Laptop className="w-3.5 h-3.5 text-gray-500 dark:text-zinc-400" />
+                              {emp.compliance.label}
+                            </span>
+                          )}
+                          <span className="text-[10px] text-gray-400 dark:text-zinc-500 truncate max-w-[180px]">
+                            {emp.compliance.detail}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-gray-400">Offline</span>
+                      )}
                     </td>
                     <td className="px-6 py-4">
                       <button
@@ -343,6 +471,16 @@ export const Employees: React.FC = () => {
                     </td>
                     <td className="px-6 py-4 text-right">
                       <div className="flex items-center justify-end gap-2">
+                        <button
+                          onClick={() => {
+                            setSelectedEmpForScreenshots(emp);
+                            setIsScreenshotsOpen(true);
+                          }}
+                          className="p-2 text-gray-400 hover:text-desktime-green rounded-lg hover:bg-gray-50 dark:hover:bg-zinc-800 transition-all cursor-pointer"
+                          title="View Desktop Screenshots"
+                        >
+                          <Camera className="w-4 h-4" />
+                        </button>
                         <button
                           onClick={() => {
                             setActiveEmp(emp);
@@ -373,7 +511,7 @@ export const Employees: React.FC = () => {
                 ))}
                 {filteredEmployees.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
+                    <td colSpan={7} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
                       No employees match your search query.
                     </td>
                   </tr>
@@ -434,14 +572,28 @@ export const Employees: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-gray-400 dark:text-zinc-500 uppercase mb-2">Initial Password</label>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="block text-xs font-bold text-gray-400 dark:text-zinc-500 uppercase">
+                    Initial / Temporary Password
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setPassword(generateRandomPassword())}
+                    className="text-xs text-desktime-green hover:underline flex items-center gap-1 font-semibold cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" /> Auto-generate
+                  </button>
+                </div>
                 <input
-                  type="password"
-                  required
+                  type="text"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent focus:ring-2 focus:ring-desktime-green outline-none dark:text-white"
+                  placeholder="Leave blank to auto-generate (e.g. Welcome@1234)"
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent focus:ring-2 focus:ring-desktime-green outline-none dark:text-white font-mono text-sm"
                 />
+                <p className="text-[11px] text-gray-400 mt-1">
+                  Employee will be required to change this password immediately upon their first login.
+                </p>
               </div>
 
               <div>
@@ -583,11 +735,16 @@ export const Employees: React.FC = () => {
       )}
 
       {/* PASSWORD RESET MODAL */}
-      {isPasswordOpen && (
+      {isPasswordOpen && activeEmp && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-2xl border border-gray-100 dark:border-zinc-800">
-            <div className="flex justify-between items-center mb-6">
-              <h3 className="text-xl font-bold text-gray-900 dark:text-white">Reset User Password</h3>
+          <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-2xl border border-gray-100 dark:border-zinc-800 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex justify-between items-center mb-4">
+              <div>
+                <h3 className="text-xl font-bold text-gray-900 dark:text-white">Reset Employee Password</h3>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  Issuing credentials for <b>{activeEmp.firstName} {activeEmp.lastName}</b>
+                </p>
+              </div>
               <button
                 onClick={() => {
                   setIsPasswordOpen(false);
@@ -601,15 +758,30 @@ export const Employees: React.FC = () => {
 
             <form onSubmit={handleResetPassword} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold text-gray-400 dark:text-zinc-500 uppercase mb-2">New Password</label>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="block text-xs font-bold text-gray-400 dark:text-zinc-500 uppercase">
+                    New Temporary Password
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setNewPassword(generateRandomPassword())}
+                    className="text-xs text-amber-500 hover:underline flex items-center gap-1 font-semibold cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" /> Auto-generate
+                  </button>
+                </div>
                 <input
-                  type="password"
+                  type="text"
                   required
+                  minLength={6}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent focus:ring-2 focus:ring-desktime-green outline-none dark:text-white"
-                  placeholder="At least 6 characters"
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent focus:ring-2 focus:ring-amber-500 outline-none dark:text-white font-mono text-sm"
+                  placeholder="e.g. Pass@9182"
                 />
+                <p className="text-[11px] text-gray-400 mt-1.5">
+                  The employee will be required to change this password when they next log in.
+                </p>
               </div>
 
               <div className="flex gap-3 justify-end pt-4">
@@ -625,12 +797,232 @@ export const Employees: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="py-2.5 px-5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm cursor-pointer shadow-md"
+                  className="py-2.5 px-5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm cursor-pointer shadow-md transition"
                 >
-                  Reset Security Key
+                  Reset & Issue Password
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* CREDENTIALS SHARE MODAL */}
+      {(createdCreds || resetCreds) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-2xl border border-gray-100 dark:border-zinc-800 animate-in fade-in zoom-in-95 duration-200">
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-desktime-green flex items-center justify-center flex-shrink-0">
+                <CheckCircle2 className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-gray-900 dark:text-white">
+                  {createdCreds ? 'Employee Account Created' : 'Password Reset Complete'}
+                </h3>
+                <p className="text-xs text-gray-400">
+                  Share these login credentials with <b>{(createdCreds || resetCreds)?.name}</b>
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-gray-50 dark:bg-zinc-950 p-4 rounded-2xl border border-gray-200 dark:border-zinc-800 space-y-2.5 mb-4 font-mono text-sm">
+              <div className="flex justify-between items-center text-xs">
+                <span className="text-gray-400 font-sans uppercase font-bold">Email:</span>
+                <span className="text-gray-900 dark:text-white select-all">{(createdCreds || resetCreds)?.email}</span>
+              </div>
+              <div className="flex justify-between items-center text-xs">
+                <span className="text-gray-400 font-sans uppercase font-bold">Temporary Password:</span>
+                <span className="text-desktime-green font-bold select-all">{(createdCreds || resetCreds)?.tempPass}</span>
+              </div>
+            </div>
+
+            <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 rounded-xl p-3 mb-5 text-xs text-amber-800 dark:text-amber-300">
+              The employee will be required to create a new personal password immediately upon logging in.
+            </div>
+
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  const creds = createdCreds || resetCreds;
+                  if (creds) {
+                    navigator.clipboard.writeText(`SteadyRabbit Login Credentials:\nEmail: ${creds.email}\nTemporary Password: ${creds.tempPass}\n\nNote: You will be asked to choose a new password upon first login.`);
+                    toast.success('Credentials copied to clipboard!');
+                  }
+                }}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-gray-100 dark:bg-zinc-800 hover:bg-gray-200 dark:hover:bg-zinc-700 text-gray-800 dark:text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                <Copy className="w-4 h-4" /> Copy Credentials
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatedCreds(null);
+                  setResetCreds(null);
+                }}
+                className="py-2.5 px-5 rounded-xl bg-desktime-green hover:bg-desktime-darkGreen text-white font-bold text-xs cursor-pointer shadow-md transition"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SCREENSHOTS GALLERY MODAL */}
+      {isScreenshotsOpen && selectedEmpForScreenshots && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="w-full max-w-4xl bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-2xl border border-gray-100 dark:border-zinc-800 flex flex-col max-h-[85vh]">
+            <div className="flex justify-between items-center mb-6 flex-shrink-0">
+              <div>
+                <h3 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                  <Camera className="w-6 h-6 text-desktime-green" />
+                  Desktop Screenshots
+                </h3>
+                <p className="text-xs text-gray-400 mt-1">
+                  Viewing activity captures for <b>{selectedEmpForScreenshots.firstName} {selectedEmpForScreenshots.lastName}</b> ({selectedEmpForScreenshots.email})
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setIsScreenshotsOpen(false);
+                  setSelectedEmpForScreenshots(null);
+                  setScreenshots([]);
+                }}
+                className="p-1.5 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded-lg text-gray-400 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Date Filter & Toolbar */}
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6 bg-gray-50 dark:bg-zinc-900/50 p-4 rounded-2xl border border-gray-100 dark:border-zinc-800 flex-shrink-0">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-gray-400 uppercase">Select Day:</span>
+                <input
+                  type="date"
+                  value={screenshotDate}
+                  onChange={(e) => setScreenshotDate(e.target.value)}
+                  className="px-3 py-1.5 rounded-xl border border-gray-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 focus:ring-2 focus:ring-desktime-green outline-none text-sm dark:text-white"
+                />
+              </div>
+              <div className="text-xs text-gray-400">
+                Total Logs: <b className="text-gray-800 dark:text-white">{screenshots.length} captured</b>
+              </div>
+            </div>
+
+            {/* Gallery Grid (Scrollable) */}
+            <div className="flex-1 overflow-y-auto min-h-0 pr-1">
+              {isLoadingScreenshots ? (
+                <div className="flex flex-col items-center justify-center py-20 text-gray-500 gap-2">
+                  <span className="font-semibold text-sm animate-pulse">Loading employee desktop screenshots...</span>
+                </div>
+              ) : screenshots.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-20 text-gray-400 dark:text-zinc-500 gap-2">
+                  <Camera className="w-12 h-12 text-gray-300 dark:text-zinc-700" />
+                  <p className="font-semibold text-sm">No screenshots recorded for this date.</p>
+                  <p className="text-xs text-gray-400 text-center">Make sure the employee is clocked in on the Steady Rabbit Desktop app.</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
+                  {screenshots.map((s) => (
+                    <div key={s.id} className="group relative bg-gray-50 dark:bg-zinc-800/40 rounded-2xl overflow-hidden border border-gray-100 dark:border-zinc-800 flex flex-col">
+                      {/* Image Frame */}
+                      <div className="aspect-video relative overflow-hidden bg-black flex items-center justify-center">
+                        {/* App Name Top-Left Floating Badge */}
+                        <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-900/85 backdrop-blur-md text-white text-xs font-bold shadow-md border border-white/10">
+                          <Laptop className="w-3.5 h-3.5 text-desktime-green shrink-0" />
+                          <span className="truncate max-w-[150px]">{s.appName || 'Desktop Application'}</span>
+                        </div>
+
+                        <img
+                          src={getAuthenticatedImageUrl(s.imageUrl)}
+                          alt={`Desktop frame captured for ${s.appName || 'App'} at ${new Date(s.timestamp).toLocaleTimeString()}`}
+                          className={`w-full h-full object-cover transition-all duration-300 ${
+                            s.isBlurred ? 'blur-[6px] hover:blur-[2px]' : 'group-hover:scale-105'
+                          }`}
+                        />
+                        {/* Lightbox / Zoom Overlay */}
+                        <div
+                          onClick={() => setActiveLightboxImage({ url: s.imageUrl, isBlurred: s.isBlurred, appName: s.appName, timestamp: s.timestamp })}
+                          className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center cursor-zoom-in"
+                        >
+                          <span className="px-3 py-1.5 bg-white/90 dark:bg-zinc-900/90 text-gray-900 dark:text-white rounded-xl text-xs font-bold shadow-md">
+                            Click to expand
+                          </span>
+                        </div>
+                      </div>
+                      
+                      {/* Info Footer with App Name & Time */}
+                      <div className="p-3 bg-white dark:bg-zinc-900 border-t border-gray-100 dark:border-zinc-800 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 font-bold text-xs text-gray-900 dark:text-zinc-100 truncate min-w-0">
+                            <Laptop className="w-3.5 h-3.5 text-desktime-green shrink-0" />
+                            <span className="truncate" title={s.appName || 'Desktop Application'}>
+                              {s.appName || 'Desktop Application'}
+                            </span>
+                          </div>
+                          <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded shrink-0 ${
+                            s.isBlurred 
+                              ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/20 dark:text-amber-400' 
+                              : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400'
+                          }`}>
+                            {s.isBlurred ? 'Blurred (Privacy)' : 'Clear View'}
+                          </span>
+                        </div>
+                        <div className="flex items-center text-xs text-gray-400 dark:text-zinc-500 gap-1">
+                          <Clock className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                          <span>{new Date(s.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* LIGHTBOX / FULL SCREEN IMAGE PREVIEW */}
+      {activeLightboxImage && (
+        <div 
+          onClick={() => setActiveLightboxImage(null)}
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md cursor-zoom-out"
+        >
+          <div className="relative max-w-full max-h-full flex flex-col items-center">
+            {/* Header info bar */}
+            <div className="mb-3 px-4 py-2 bg-zinc-900/90 border border-zinc-700 text-white rounded-2xl flex items-center gap-3 text-xs font-semibold shadow-lg">
+              <span className="flex items-center gap-1.5 text-desktime-green font-bold text-sm">
+                <Laptop className="w-4 h-4" />
+                {activeLightboxImage.appName || 'Desktop Application'}
+              </span>
+              <span className="text-zinc-500">•</span>
+              <span>{activeLightboxImage.timestamp ? new Date(activeLightboxImage.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''}</span>
+              <span className="text-zinc-500">•</span>
+              <span className={activeLightboxImage.isBlurred ? 'text-amber-400' : 'text-emerald-400'}>
+                {activeLightboxImage.isBlurred ? '🔒 Blurred (Privacy Protection)' : 'Standard View'}
+              </span>
+            </div>
+
+            <button
+              onClick={() => setActiveLightboxImage(null)}
+              className="absolute -top-12 right-0 p-2 bg-zinc-800 text-white rounded-full hover:bg-zinc-700 cursor-pointer shadow-lg"
+            >
+              <X className="w-6 h-6" />
+            </button>
+            <img
+              src={getAuthenticatedImageUrl(activeLightboxImage.url)}
+              alt="Expanded viewport"
+              className={`max-w-[90vw] max-h-[80vh] object-contain rounded-2xl shadow-2xl border border-zinc-800 ${
+                activeLightboxImage.isBlurred ? 'blur-[8px]' : ''
+              }`}
+            />
+            {activeLightboxImage.isBlurred && (
+              <span className="mt-3 text-xs bg-amber-500/20 border border-amber-500/30 text-amber-300 px-3 py-1 rounded-full font-semibold">
+                🔒 Privacy Protection: Image is blurred to obscure sensitive details and text.
+              </span>
+            )}
           </div>
         </div>
       )}

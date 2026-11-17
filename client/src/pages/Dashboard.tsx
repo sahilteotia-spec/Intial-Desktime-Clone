@@ -3,19 +3,27 @@ import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { useTimer } from '../hooks/useTimer';
 import {
-  Play,
-  Square,
   Clock,
   Briefcase,
-  AlertCircle,
-  TrendingUp,
   Activity,
   Users,
-  CheckCircle,
   Coffee,
   ExternalLink,
+  AlertCircle,
+  Radio,
+  ShieldCheck,
+  UserCheck,
+  UserX,
+  ShieldAlert,
+  AlertTriangle,
+  Laptop,
+  Search,
+  ChevronLeft,
+  ChevronRight,
+  Pause,
+  Play,
+  Moon,
 } from 'lucide-react';
-import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts';
 
 interface Project {
   id: string;
@@ -28,12 +36,34 @@ interface ActiveUser {
   email: string;
   firstName: string;
   lastName: string;
+  role?: string;
   avatarUrl: string | null;
+  team?: string | null;
   clockInTime: string | null;
   currentProject: { id: string; name: string } | null;
   currentTask: { id: string; name: string } | null;
   status: 'TRACKING' | 'IDLE' | 'OFFLINE';
   lastHeartbeat: string;
+  desktopInstalled?: boolean;
+  compliance?: {
+    code: 'ONLINE' | 'IDLE' | 'APP_STOPPED' | 'APP_MISSING' | 'NEVER_INSTALLED' | 'OFF_DUTY';
+    label: string;
+    severity: 'success' | 'warning' | 'danger' | 'neutral';
+    detail: string;
+  };
+  locationFlagged?: boolean;
+  clockInLatitude?: number;
+  clockInLongitude?: number;
+  locationSource?: 'GPS_WIFI' | 'ISP_IP' | string;
+}
+
+interface SummaryStats {
+  total: number;
+  workingNow: number;
+  idle: number;
+  appStoppedOrMissing: number;
+  neverInstalled: number;
+  offDuty: number;
 }
 
 export const Dashboard: React.FC = () => {
@@ -43,19 +73,20 @@ export const Dashboard: React.FC = () => {
   const {
     isClockedIn,
     isIdle,
+    isOnBreak,
+    breakSecondsLeft,
     currentProject,
     currentTask,
     workSeconds,
+    coreSeconds,
+    passiveSeconds,
     idleSeconds,
     totalSeconds,
+    switchProjectTask,
     clockIn,
     clockOut,
-    switchProjectTask,
-    setIsClockedIn,
-    setWorkSeconds,
-    setIdleSeconds,
-    setCurrentProject,
-    setCurrentTask,
+    startBreak,
+    endBreak,
   } = useTimer();
 
   // Component local states
@@ -63,140 +94,56 @@ export const Dashboard: React.FC = () => {
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [selectedTaskId, setSelectedTaskId] = useState('');
   const [activeUsersList, setActiveUsersList] = useState<ActiveUser[]>([]);
-  
-  // Daily Summary Stats (loaded from backend report logic)
-  const [todayStats, setTodayStats] = useState({
-    totalTrackedSec: 0,
-    productiveSec: 0,
-    unproductiveSec: 0,
-    neutralSec: 0,
-    idleSec: 0,
-    score: 0,
-  });
+  const [summaryStats, setSummaryStats] = useState<SummaryStats | null>(null);
+  const [filterTab, setFilterTab] = useState<'ALL' | 'ACTIVE' | 'TAMPER' | 'NEVER_INSTALLED' | 'OFF_DUTY'>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedTeamFilter, setSelectedTeamFilter] = useState('ALL');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
-  const [isLoadingStats, setIsLoadingStats] = useState(true);
-
-  // Fetch Projects List
+  // Reset to page 1 whenever filters change
   useEffect(() => {
-    const fetchProjects = async () => {
-      try {
-        const res = await fetchWithAuth('/api/time/projects');
-        if (res.ok) {
-          const data = await res.json();
-          setProjects(data.projects);
-          if (data.projects.length > 0) {
-            setSelectedProjectId(data.projects[0].id);
-            if (data.projects[0].tasks.length > 0) {
-              setSelectedTaskId(data.projects[0].tasks[0].id);
-            }
-          }
-        }
-      } catch (err) {
-        console.error('Error fetching projects', err);
-      }
-    };
-    fetchProjects();
-  }, []);
+    setCurrentPage(1);
+  }, [searchQuery, selectedTeamFilter, filterTab, pageSize]);
+  
+  // Keep dropdown selectors in sync with active project/task from context
+  useEffect(() => {
+    if (currentProject) {
+      setSelectedProjectId(currentProject.id);
+    }
+    if (currentTask) {
+      setSelectedTaskId(currentTask.id);
+    }
+  }, [currentProject, currentTask]);
 
-  // Fetch Today's stats
-  const fetchTodayStats = async () => {
-    if (!user) return;
+  // Fetch complete desktop health & live employee roster
+  const fetchOnlineUsers = async () => {
     try {
-      const todayStr = new Date().toISOString().split('T')[0];
-      const tomorrow = new Date();
-      tomorrow.setDate(tomorrow.getDate() + 1);
-      const tomorrowStr = tomorrow.toISOString().split('T')[0];
-
-      const res = await fetchWithAuth(
-        `/api/reports/data?startDate=${todayStr}T00:00:00.000Z&endDate=${tomorrowStr}T00:00:00.000Z&userId=${user.id}`
-      );
+      const res = await fetchWithAuth('/api/admin/online-users');
       if (res.ok) {
-        const result = await res.json();
-        if (result.data && result.data.length > 0) {
-          const row = result.data[0];
-          setTodayStats({
-            totalTrackedSec: row.totalTimeSec,
-            productiveSec: row.productiveTimeSec,
-            unproductiveSec: row.unproductiveTimeSec,
-            neutralSec: row.neutralTimeSec,
-            idleSec: row.idleTimeSec,
-            score: row.productivityScore,
-          });
+        const data = await res.json();
+        setActiveUsersList(data.users || []);
+        if (data.summary) {
+          setSummaryStats(data.summary);
         }
       }
-    } catch (err) {
-      console.error('Error loading today stats', err);
-    } finally {
-      setIsLoadingStats(false);
+    } catch (e) {
+      console.error('Error fetching online users', e);
     }
   };
 
   useEffect(() => {
-    fetchTodayStats();
-    
-    // Refresh stats every 30 seconds
-    const interval = setInterval(fetchTodayStats, 30000);
-    return () => clearInterval(interval);
-  }, [user, isClockedIn]);
-
-  // Load active timer state from DB status on mount (sync useTimer counters)
-  useEffect(() => {
-    const fetchDBStatus = async () => {
-      try {
-        const res = await fetchWithAuth('/api/time/status');
-        if (res.ok) {
-          const data = await res.json();
-          setIsClockedIn(data.isClockedIn);
-          if (data.isClockedIn && data.clockInTime) {
-            // Restore naming
-            if (data.trackingState) {
-              if (data.trackingState.project) {
-                setCurrentProject({ id: data.trackingState.project.id, name: data.trackingState.project.name });
-                setSelectedProjectId(data.trackingState.project.id);
-              }
-              if (data.trackingState.task) {
-                setCurrentTask({ id: data.trackingState.task.id, name: data.trackingState.task.name });
-                setSelectedTaskId(data.trackingState.task.id);
-              }
-            }
-
-            // Fetch report stats for today to compute total duration
-            const todayStr = new Date().toISOString().split('T')[0];
-            const tomorrow = new Date();
-            tomorrow.setDate(tomorrow.getDate() + 1);
-            const tomorrowStr = tomorrow.toISOString().split('T')[0];
-            
-            const statsRes = await fetchWithAuth(
-              `/api/reports/data?startDate=${todayStr}T00:00:00.000Z&endDate=${tomorrowStr}T00:00:00.000Z&userId=${user?.id}`
-            );
-            if (statsRes.ok) {
-              const statsData = await statsRes.json();
-              if (statsData.data && statsData.data.length > 0) {
-                const row = statsData.data[0];
-                setWorkSeconds(row.totalTimeSec - row.idleTimeSec);
-                setIdleSeconds(row.idleSec);
-              } else {
-                // If no report row exists yet, calculate approximate elapsed since clockin
-                const elapsedSec = Math.floor((Date.now() - new Date(data.clockInTime).getTime()) / 1000);
-                setWorkSeconds(elapsedSec);
-                setIdleSeconds(0);
-              }
-            }
-          }
-        }
-      } catch (err) {
-        console.error('Error fetching tracking status', err);
-      }
-    };
-    fetchDBStatus();
-  }, [user]);
+    if (user?.role === 'ADMIN') {
+      fetchOnlineUsers();
+    }
+  }, [user?.role]);
 
   // Socket setup for admin live updates
   useEffect(() => {
     if (!socket || user?.role !== 'ADMIN') return;
 
-    socket.on('active_users_update', (activeUsers: ActiveUser[]) => {
-      setActiveUsersList(activeUsers);
+    socket.on('active_users_update', () => {
+      fetchOnlineUsers();
     });
 
     // Request initial list
@@ -219,9 +166,6 @@ export const Dashboard: React.FC = () => {
   };
 
   const handleStartTracking = async () => {
-    if (!isClockedIn) {
-      await clockIn();
-    }
     if (selectedProjectId && selectedTaskId) {
       await switchProjectTask(selectedProjectId, selectedTaskId);
     }
@@ -234,33 +178,106 @@ export const Dashboard: React.FC = () => {
     return `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  // Compute live visual stats
-  const liveTotalSec = Math.max(todayStats.totalTrackedSec, totalSeconds);
-  const liveIdleSec = Math.max(todayStats.idleSec, idleSeconds);
-  const liveWorkSec = Math.max(0, liveTotalSec - liveIdleSec);
-  const liveProductiveSec = todayStats.productiveSec + (isClockedIn && !isIdle ? 1 : 0); // Increment productive live
+  const formatLastSeen = (dateString?: string) => {
+    if (!dateString) return 'Never';
+    const d = new Date(dateString);
+    const now = new Date();
+    const diffSec = Math.floor((now.getTime() - d.getTime()) / 1000);
+    if (diffSec < 60) return 'Just now';
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+    if (d.toDateString() === now.toDateString()) {
+      return `Today at ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    }
+    return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} at ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  };
 
-  const liveProductivityScore = liveTotalSec > 0 
-    ? Math.round((liveProductiveSec / liveTotalSec) * 100) 
-    : 0;
+  // Projects fetch
+  useEffect(() => {
+    const fetchProjects = async () => {
+      try {
+        const res = await fetchWithAuth('/api/time/projects');
+        if (res.ok) {
+          const data = await res.json();
+          setProjects(data.projects);
+          if (data.projects.length > 0) {
+            setSelectedProjectId(data.projects[0].id);
+            if (data.projects[0].tasks.length > 0) {
+              setSelectedTaskId(data.projects[0].tasks[0].id);
+            }
+          }
+        }
+      } catch (err) {
+        console.error('Error fetching projects', err);
+      }
+    };
+    fetchProjects();
+  }, []);
 
-  // Recharts Pie Chart Data
-  const pieData = [
-    { name: 'Productive', value: liveProductiveSec, color: '#3ca95a' },
-    { name: 'Neutral', value: todayStats.neutralSec, color: '#82868b' },
-    { name: 'Idle', value: liveIdleSec, color: '#ff9f43' },
-    { name: 'Unproductive', value: todayStats.unproductiveSec, color: '#ea5455' },
-  ].filter((d) => d.value > 0);
+  // Extract unique teams from active users list
+  const availableTeams = Array.from(
+    new Set(activeUsersList.map((u) => u.team).filter((t): t is string => Boolean(t)))
+  ).sort();
 
-  // Default display data if empty
-  const displayPieData = pieData.length > 0 ? pieData : [{ name: 'No tracked time', value: 1, color: '#e2e8f0' }];
+  // Filter and search employees (strictly excluding ADMIN)
+  const filteredUsers = activeUsersList
+    .filter((emp) => emp.role !== 'ADMIN')
+    .filter((emp) => {
+      if (filterTab === 'ACTIVE') {
+        return emp.status === 'TRACKING' || emp.status === 'IDLE';
+      }
+      if (filterTab === 'TAMPER') {
+        return (
+          emp.compliance?.code === 'APP_STOPPED' ||
+          emp.compliance?.code === 'APP_MISSING'
+        );
+      }
+      if (filterTab === 'NEVER_INSTALLED') {
+        return emp.compliance?.code === 'NEVER_INSTALLED';
+      }
+      if (filterTab === 'OFF_DUTY') {
+        return emp.compliance?.code === 'OFF_DUTY';
+      }
+      return true;
+    })
+    .filter((emp) => {
+      if (selectedTeamFilter !== 'ALL') {
+        return emp.team === selectedTeamFilter;
+      }
+      return true;
+    })
+    .filter((emp) => {
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase();
+      const name = `${emp.firstName} ${emp.lastName}`.toLowerCase();
+      const email = emp.email.toLowerCase();
+      const team = (emp.team || '').toLowerCase();
+      const project = (typeof emp.currentProject === 'object' && emp.currentProject?.name ? emp.currentProject.name : '').toLowerCase();
+      const task = (typeof emp.currentTask === 'object' && emp.currentTask?.name ? emp.currentTask.name : '').toLowerCase();
+      return (
+        name.includes(q) ||
+        email.includes(q) ||
+        team.includes(q) ||
+        project.includes(q) ||
+        task.includes(q)
+      );
+    });
 
-  const barData = [
-    {
-      name: currentProject ? currentProject.name : 'General',
-      duration: Math.round(liveWorkSec / 60), // in minutes
-    },
-  ];
+  const totalFiltered = filteredUsers.length;
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
+  const startIndex = (currentPage - 1) * pageSize;
+  const paginatedUsers = filteredUsers.slice(startIndex, startIndex + pageSize);
+
+  // Health macro bar metrics
+  const totalRoster = summaryStats?.total || activeUsersList.filter(u => u.role !== 'ADMIN').length || 1;
+  const activeCount = (summaryStats?.workingNow ?? 0) + (summaryStats?.idle ?? 0);
+  const stoppedCount = summaryStats?.appStoppedOrMissing ?? 0;
+  const neverInstalledCount = summaryStats?.neverInstalled ?? 0;
+  const offDutyCount = summaryStats?.offDuty ?? 0;
+
+  const activePct = Math.round((activeCount / totalRoster) * 100);
+  const stoppedPct = Math.round((stoppedCount / totalRoster) * 100);
+  const neverInstalledPct = Math.round((neverInstalledCount / totalRoster) * 100);
+  const offDutyPct = Math.max(0, 100 - activePct - stoppedPct - neverInstalledPct);
 
   return (
     <div className="space-y-8 p-1 sm:p-4">
@@ -271,22 +288,129 @@ export const Dashboard: React.FC = () => {
             Welcome back, {user?.firstName}!
           </h1>
           <p className="text-gray-500 dark:text-zinc-400 mt-1">
-            Here is your productivity overview for today.
+            {user?.role === 'ADMIN'
+              ? 'Company Attendance & Team Overview'
+              : 'Here is your workday productivity overview for today.'}
           </p>
         </div>
-        <div className="flex items-center gap-2 bg-white dark:bg-zinc-900 p-2 rounded-2xl shadow-sm border border-gray-100 dark:border-zinc-800">
-          <span className="relative flex h-3 w-3">
-            <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${isClockedIn ? (isIdle ? 'bg-amber-400' : 'bg-emerald-400') : 'bg-rose-400'}`}></span>
-            <span className={`relative inline-flex rounded-full h-3 w-3 ${isClockedIn ? (isIdle ? 'bg-amber-500' : 'bg-emerald-500') : 'bg-rose-500'}`}></span>
-          </span>
-          <span className="text-sm font-semibold text-gray-700 dark:text-zinc-300">
-            {isClockedIn ? (isIdle ? 'Idle state active' : 'Tracking active') : 'Clocked out'}
-          </span>
-        </div>
+        {user?.role === 'ADMIN' ? (
+          <div className="flex items-center gap-2 bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 px-4 py-2 rounded-2xl text-sm font-semibold shadow-sm">
+            <ShieldCheck className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+            <span>Admin Supervisor Mode</span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 bg-white dark:bg-zinc-900 p-2 rounded-2xl shadow-sm border border-gray-100 dark:border-zinc-800">
+            <span className="relative flex h-3 w-3">
+              <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${isOnBreak ? 'bg-amber-400' : isClockedIn ? (isIdle ? 'bg-amber-400' : 'bg-emerald-400') : 'bg-rose-400'}`}></span>
+              <span className={`relative inline-flex rounded-full h-3 w-3 ${isOnBreak ? 'bg-amber-500' : isClockedIn ? (isIdle ? 'bg-amber-500' : 'bg-emerald-500') : 'bg-rose-500'}`}></span>
+            </span>
+            <span className="text-sm font-semibold text-gray-700 dark:text-zinc-300">
+              {isOnBreak
+                ? '☕ On Private Break (30m)'
+                : isClockedIn
+                ? (isIdle ? 'Idle state active' : 'Tracking active')
+                : 'Paused / Off-duty'}
+            </span>
+          </div>
+        )}
       </div>
 
-      {/* Main Timer and Statistics Cards */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+      {/* Admin KPI Overview vs Employee Personal Workday Cards */}
+      {user?.role === 'ADMIN' ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+          {/* Card 1: Active Working */}
+          <div
+            onClick={() => setFilterTab('ACTIVE')}
+            className={`bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border cursor-pointer transition-all ${
+              filterTab === 'ACTIVE' ? 'border-emerald-500 ring-2 ring-emerald-500/20' : 'border-gray-100 dark:border-zinc-800 hover:border-gray-300'
+            } flex items-center justify-between`}
+          >
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-gray-400">Working Now</p>
+              <h3 className="text-3xl font-extrabold text-gray-900 dark:text-white mt-2">
+                {summaryStats?.workingNow ?? activeUsersList.filter((u) => u.compliance?.code === 'ONLINE').length}
+              </h3>
+              <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-1 flex items-center gap-1 font-semibold">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                Active attendance
+              </p>
+            </div>
+            <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-800 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+              <UserCheck className="w-6 h-6" />
+            </div>
+          </div>
+
+          {/* Card 2: On Break / Idle */}
+          <div
+            onClick={() => setFilterTab('ACTIVE')}
+            className="bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800 flex items-center justify-between cursor-pointer hover:border-gray-300 transition-all"
+          >
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-gray-400">On Break / Idle</p>
+              <h3 className="text-3xl font-extrabold text-gray-900 dark:text-white mt-2">
+                {summaryStats?.idle ?? activeUsersList.filter((u) => u.compliance?.code === 'IDLE').length}
+              </h3>
+              <p className="text-xs text-amber-600 dark:text-amber-400 mt-1 flex items-center gap-1 font-semibold">
+                <Coffee className="w-3.5 h-3.5" />
+                Inactivity detected
+              </p>
+            </div>
+            <div className="w-12 h-12 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-100 dark:border-amber-800 flex items-center justify-center text-amber-600 dark:text-amber-400">
+              <Coffee className="w-6 h-6" />
+            </div>
+          </div>
+
+          {/* Card 3: App Stopped / Missing Alert */}
+          <div
+            onClick={() => setFilterTab('TAMPER')}
+            className={`bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border cursor-pointer transition-all ${
+              (summaryStats?.appStoppedOrMissing || 0) > 0
+                ? 'border-rose-300 dark:border-rose-900/60 bg-rose-50/20'
+                : 'border-gray-100 dark:border-zinc-800'
+            } ${filterTab === 'TAMPER' ? 'ring-2 ring-rose-500/40 border-rose-500' : 'hover:border-rose-400'} flex items-center justify-between`}
+          >
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-rose-500 dark:text-rose-400">
+                App Stopped / Missing
+              </p>
+              <h3 className="text-3xl font-extrabold text-rose-600 dark:text-rose-400 mt-2">
+                {summaryStats?.appStoppedOrMissing ?? activeUsersList.filter((u) => u.compliance?.severity === 'danger').length}
+              </h3>
+              <p className="text-xs text-rose-600 dark:text-rose-400 mt-1 flex items-center gap-1 font-semibold">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                Closed during shift / Absent
+              </p>
+            </div>
+            <div className="w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 flex items-center justify-center text-rose-600 dark:text-rose-400">
+              <ShieldAlert className="w-6 h-6" />
+            </div>
+          </div>
+
+          {/* Card 4: Off-Duty / Shift Done */}
+          <div
+            onClick={() => setFilterTab('OFF_DUTY')}
+            className={`bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border cursor-pointer transition-all ${
+              filterTab === 'OFF_DUTY' ? 'border-gray-400 ring-2 ring-gray-400/20' : 'border-gray-100 dark:border-zinc-800 hover:border-gray-300'
+            } flex items-center justify-between`}
+          >
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-gray-400">Off-duty / Normal</p>
+              <h3 className="text-3xl font-extrabold text-gray-900 dark:text-white mt-2">
+                {summaryStats?.offDuty ?? activeUsersList.filter((u) => u.compliance?.code === 'OFF_DUTY').length}
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-zinc-400 mt-1 flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5" />
+                Shift completed / Normal
+              </p>
+            </div>
+            <div className="w-12 h-12 rounded-2xl bg-gray-50 dark:bg-zinc-800/60 border border-gray-200 dark:border-zinc-700 flex items-center justify-center text-gray-500 dark:text-zinc-400">
+              <UserX className="w-6 h-6" />
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Employee Workday Cards */
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Playback Control Card */}
         <div className="lg:col-span-1 bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800 flex flex-col justify-between">
           <div>
@@ -294,18 +418,23 @@ export const Dashboard: React.FC = () => {
               <span className="text-sm font-bold uppercase tracking-wider text-gray-400">
                 Workday Status
               </span>
-              {isClockedIn && (
-                <span className="text-xs bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400 px-3 py-1 rounded-full font-bold">
-                  Active Timer
+              {isClockedIn ? (
+                <span className="text-xs bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400 px-3 py-1 rounded-full font-bold flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  Active
+                </span>
+              ) : (
+                <span className="text-xs bg-gray-100 text-gray-500 dark:bg-zinc-800 dark:text-zinc-400 px-3 py-1 rounded-full font-bold">
+                  Paused
                 </span>
               )}
             </div>
             
-            <div className="text-center py-6">
-              <div className="text-5xl font-mono font-extrabold tracking-tight text-gray-900 dark:text-white">
-                {formatTime(isClockedIn ? totalSeconds : liveTotalSec)}
+            <div className="text-center py-6 select-none cursor-default">
+              <div className="text-5xl font-mono font-extrabold tracking-tight text-gray-900 dark:text-white select-none cursor-default">
+                {formatTime(totalSeconds)}
               </div>
-              <p className="text-sm font-medium text-gray-500 dark:text-zinc-400 mt-2 flex items-center justify-center gap-1">
+              <p className="text-sm font-medium text-gray-500 dark:text-zinc-400 mt-2 flex items-center justify-center gap-1 select-none cursor-default">
                 <Clock className="w-4 h-4 text-desktime-green" /> Total tracked today
               </p>
             </div>
@@ -314,7 +443,7 @@ export const Dashboard: React.FC = () => {
           <div className="space-y-4 mt-6">
             {isClockedIn && (
               <div className="space-y-3">
-                <label className="block text-xs font-bold text-gray-500 dark:text-zinc-400 uppercase">
+                <label className="block text-xs font-bold text-gray-500 dark:text-zinc-400 uppercase select-none">
                   Current Activity
                 </label>
                 <div className="flex gap-2 text-sm bg-gray-50 dark:bg-zinc-800/50 p-3 rounded-xl border border-gray-100 dark:border-zinc-800">
@@ -331,23 +460,74 @@ export const Dashboard: React.FC = () => {
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-3">
-              {isClockedIn ? (
+            {isOnBreak ? (
+              <div className="bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-2xl p-4 text-center space-y-2">
+                <div className="flex items-center justify-center gap-2 text-amber-700 dark:text-amber-300 font-bold text-xs uppercase tracking-wider">
+                  <Coffee className="w-4 h-4" />
+                  <span>Private 30-Minute Break</span>
+                </div>
+                <div className="text-3xl font-black font-mono text-amber-900 dark:text-amber-100 tracking-wider">
+                  {Math.floor(breakSecondsLeft / 60).toString().padStart(2, '0')}:{(breakSecondsLeft % 60).toString().padStart(2, '0')}
+                </div>
+                <p className="text-[11px] text-amber-600 dark:text-amber-400 leading-relaxed">
+                  Screenshots & window tracking are 100% stopped for complete personal privacy.
+                </p>
                 <button
-                  onClick={clockOut}
-                  className="w-full flex items-center justify-center py-4 px-6 rounded-2xl bg-rose-500 hover:bg-rose-600 text-white font-bold transition-all shadow-md hover:shadow-lg gap-2 cursor-pointer"
+                  onClick={() => endBreak()}
+                  className="w-full mt-2 py-2.5 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs transition-all cursor-pointer shadow-sm"
                 >
-                  <Square className="w-5 h-5 fill-white" /> Clock Out
+                  End Break Early & Resume Tracking
                 </button>
-              ) : (
-                <button
-                  onClick={clockIn}
-                  className="w-full flex items-center justify-center py-4 px-6 rounded-2xl bg-desktime-green hover:bg-desktime-darkGreen text-white font-bold transition-all shadow-md hover:shadow-lg gap-2 cursor-pointer"
-                >
-                  <Play className="w-5 h-5 fill-white" /> Clock In / Start
-                </button>
-              )}
-            </div>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {isClockedIn ? (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        onClick={() => clockOut()}
+                        className="flex items-center justify-center py-3.5 px-4 rounded-2xl bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white font-bold text-xs gap-2 shadow-lg shadow-amber-500/25 transition-all cursor-pointer"
+                      >
+                        <Pause className="w-4 h-4 fill-current" />
+                        <span>Stop / Pause</span>
+                      </button>
+                      <button
+                        onClick={() => startBreak()}
+                        className="flex items-center justify-center py-3.5 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs gap-2 shadow-lg shadow-indigo-600/25 transition-all cursor-pointer"
+                      >
+                        <Coffee className="w-4 h-4" />
+                        <span>☕ Short Break (30m)</span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-center text-gray-400 dark:text-zinc-500 select-none">
+                      Work tracking active • Take 30m break for total personal privacy
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        onClick={() => clockIn()}
+                        className="flex items-center justify-center py-3.5 px-4 rounded-2xl bg-desktime-green hover:bg-emerald-600 active:bg-emerald-700 text-white font-bold text-xs gap-2 shadow-lg shadow-emerald-500/25 transition-all cursor-pointer"
+                      >
+                        <Play className="w-4 h-4 fill-current" />
+                        <span>Resume / Start</span>
+                      </button>
+                      <button
+                        onClick={() => startBreak()}
+                        className="flex items-center justify-center py-3.5 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs gap-2 shadow-lg shadow-indigo-600/25 transition-all cursor-pointer"
+                      >
+                        <Coffee className="w-4 h-4" />
+                        <span>☕ Short Break (30m)</span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-center text-gray-400 dark:text-zinc-500 select-none">
+                      Timer paused • Tracked hours saved. Click to resume or take a 30m break.
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -413,247 +593,588 @@ export const Dashboard: React.FC = () => {
           </button>
         </div>
 
-        {/* Dynamic score summary card */}
+        {/* Today's Attendance & Time Summary Card */}
         <div className="lg:col-span-1 bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800 flex flex-col justify-between">
           <div>
-            <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4">
-              Productivity Analytics
-            </h3>
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-bold text-gray-900 dark:text-white">
+                Today's Summary
+              </h3>
+              <span className="text-xs px-2.5 py-1 rounded-full bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-zinc-400 font-semibold">
+                {new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}
+              </span>
+            </div>
             <p className="text-sm text-gray-500 dark:text-zinc-400 mb-6">
-              Your overall productive score calculated from tracked processes.
+              Live breakdown of your active working hours and break durations.
             </p>
 
-            <div className="flex items-center justify-center py-4 relative">
-              <div className="text-center z-10">
-                <span className="text-5xl font-extrabold text-desktime-green">
-                  {liveProductivityScore}%
+            <div className="space-y-3">
+              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/20">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-500/10 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+                    <Activity className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <span className="text-xs uppercase font-bold text-emerald-600 dark:text-emerald-400 tracking-wider block">
+                      Total Active Time
+                    </span>
+                    <span className="text-xs text-gray-500 dark:text-zinc-400">
+                      Overall productive focus
+                    </span>
+                  </div>
+                </div>
+                <span className="text-lg font-extrabold font-mono text-gray-900 dark:text-zinc-100">
+                  {formatTime(workSeconds)}
                 </span>
-                <p className="text-xs uppercase font-bold text-gray-400 tracking-wider mt-1">
-                  Productive
-                </p>
               </div>
-              <div className="absolute w-36 h-36 rounded-full border-[10px] border-gray-100 dark:border-zinc-800 flex items-center justify-center">
-                <div className="w-28 h-28 rounded-full border-[10px] border-emerald-500/20"></div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="p-3 rounded-2xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/20 flex flex-col justify-between">
+                  <div className="flex items-center gap-2 mb-1.5">
+                    <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span className="text-[11px] uppercase font-bold text-blue-600 dark:text-blue-400 tracking-wider">
+                      Core Shift
+                    </span>
+                  </div>
+                  <span className="text-base font-extrabold font-mono text-gray-900 dark:text-zinc-100">
+                    {formatTime(coreSeconds)}
+                  </span>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-purple-50/60 dark:bg-purple-950/20 border border-purple-100 dark:border-purple-900/20 flex flex-col justify-between">
+                  <div className="flex items-center gap-2 mb-1.5">
+                    <Moon className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+                    <span className="text-[11px] uppercase font-bold text-purple-600 dark:text-purple-400 tracking-wider">
+                      Passive / Overtime
+                    </span>
+                  </div>
+                  <span className="text-base font-extrabold font-mono text-gray-900 dark:text-zinc-100">
+                    {formatTime(passiveSeconds)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/20">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/10 flex items-center justify-center text-amber-600 dark:text-amber-400">
+                    <Coffee className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <span className="text-xs uppercase font-bold text-amber-600 dark:text-amber-400 tracking-wider block">
+                      Break / Idle Time
+                    </span>
+                    <span className="text-xs text-gray-500 dark:text-zinc-400">
+                      Inactivity & pauses
+                    </span>
+                  </div>
+                </div>
+                <span className="text-lg font-extrabold font-mono text-gray-900 dark:text-zinc-100">
+                  {formatTime(idleSeconds)}
+                </span>
               </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4 mt-6">
-            <div className="bg-emerald-50 dark:bg-emerald-950/20 p-4 rounded-2xl border border-emerald-100/50 dark:border-emerald-900/10">
-              <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider block">
-                Productive
-              </span>
-              <span className="text-lg font-bold text-gray-900 dark:text-zinc-100 block mt-1">
-                {formatTime(liveProductiveSec)}
-              </span>
-            </div>
-            <div className="bg-amber-50 dark:bg-amber-950/20 p-4 rounded-2xl border border-amber-100/50 dark:border-amber-900/10">
-              <span className="text-xs font-semibold text-amber-600 dark:text-amber-400 uppercase tracking-wider block">
-                Idle / Break
-              </span>
-              <span className="text-lg font-bold text-gray-900 dark:text-zinc-100 block mt-1">
-                {formatTime(liveIdleSec)}
-              </span>
-            </div>
+          <div className="pt-6 border-t border-gray-100 dark:border-zinc-800 flex items-center justify-between text-xs font-semibold text-gray-500 dark:text-zinc-400">
+            <span>Current Project</span>
+            <span className="font-bold text-gray-900 dark:text-zinc-200">
+              {currentProject ? currentProject.name : 'Internal'}
+            </span>
           </div>
         </div>
       </div>
-
-      {/* Desktime Productivity Bar */}
-      <div className="bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800">
-        <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4">
-          Time Breakdown
-        </h3>
-        
-        {liveTotalSec > 0 ? (
-          <div>
-            <div className="h-6 rounded-full overflow-hidden flex animate-grow mb-6">
-              <div
-                style={{ width: `${(liveProductiveSec / liveTotalSec) * 100}%` }}
-                className="bg-desktime-green transition-all"
-                title={`Productive: ${formatTime(liveProductiveSec)}`}
-              ></div>
-              <div
-                style={{ width: `${(todayStats.neutralSec / liveTotalSec) * 100}%` }}
-                className="bg-desktime-gray transition-all"
-                title={`Neutral: ${formatTime(todayStats.neutralSec)}`}
-              ></div>
-              <div
-                style={{ width: `${(liveIdleSec / liveTotalSec) * 100}%` }}
-                className="bg-desktime-orange transition-all"
-                title={`Idle: ${formatTime(liveIdleSec)}`}
-              ></div>
-              <div
-                style={{ width: `${(todayStats.unproductiveSec / liveTotalSec) * 100}%` }}
-                className="bg-desktime-red transition-all"
-                title={`Unproductive: ${formatTime(todayStats.unproductiveSec)}`}
-              ></div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              <div className="flex items-center gap-2">
-                <span className="w-3.5 h-3.5 rounded-full bg-desktime-green"></span>
-                <div>
-                  <p className="text-xs text-gray-400 font-bold uppercase">Productive</p>
-                  <p className="font-bold text-gray-900 dark:text-zinc-200">{formatTime(liveProductiveSec)}</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="w-3.5 h-3.5 rounded-full bg-desktime-gray"></span>
-                <div>
-                  <p className="text-xs text-gray-400 font-bold uppercase">Neutral</p>
-                  <p className="font-bold text-gray-900 dark:text-zinc-200">{formatTime(todayStats.neutralSec)}</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="w-3.5 h-3.5 rounded-full bg-desktime-orange"></span>
-                <div>
-                  <p className="text-xs text-gray-400 font-bold uppercase">Idle / Desk break</p>
-                  <p className="font-bold text-gray-900 dark:text-zinc-200">{formatTime(liveIdleSec)}</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="w-3.5 h-3.5 rounded-full bg-desktime-red"></span>
-                <div>
-                  <p className="text-xs text-gray-400 font-bold uppercase">Unproductive</p>
-                  <p className="font-bold text-gray-900 dark:text-zinc-200">{formatTime(todayStats.unproductiveSec)}</p>
-                </div>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="text-center py-6 text-gray-500 dark:text-zinc-400 flex flex-col items-center gap-2">
-            <AlertCircle className="w-8 h-8 text-gray-400" />
-            <p>No activity tracked yet today. Clock in to initiate work tracking!</p>
-          </div>
-        )}
-      </div>
-
-      {/* Visual Charts Section */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-        {/* Pie Chart Representation */}
-        <div className="bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800">
-          <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-6">
-            Productivity Share
-          </h3>
-          <div className="h-64 flex items-center justify-center">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={displayPieData}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={60}
-                  outerRadius={80}
-                  paddingAngle={5}
-                  dataKey="value"
-                >
-                  {displayPieData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip formatter={(value: number) => [`${Math.round(value / 60)} min`]} />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* Projects bar chart */}
-        <div className="bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800">
-          <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-6">
-            Project Allocations (Minutes)
-          </h3>
-          <div className="h-64">
-            {liveTotalSec > 0 ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={barData}>
-                  <XAxis dataKey="name" stroke="#888888" fontSize={12} tickLine={false} axisLine={false} />
-                  <YAxis stroke="#888888" fontSize={12} tickLine={false} axisLine={false} />
-                  <Tooltip cursor={{ fill: 'rgba(0,0,0,0.02)' }} />
-                  <Bar dataKey="duration" fill="#3ca95a" radius={[10, 10, 0, 0]} barSize={40} />
-                </BarChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="h-full flex items-center justify-center text-gray-500">
-                Clock in to populate project stats
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+      )}
 
       {/* Admin Monitoring Panel */}
       {user?.role === 'ADMIN' && (
-        <div className="bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800">
-          <div className="flex items-center gap-2 mb-6">
-            <Users className="w-6 h-6 text-desktime-green" />
-            <h3 className="text-lg font-bold text-gray-900 dark:text-white">
-              Real-time Active Employees Monitoring
-            </h3>
+        <div className="bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800 space-y-6">
+          {/* Header & Macro Health Bar */}
+          <div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-6 h-6 text-desktime-green" />
+                  <h3 className="text-lg font-bold text-gray-900 dark:text-white">
+                    Real-time Employees & Desktop App Health
+                  </h3>
+                </div>
+                <p className="text-xs text-gray-500 dark:text-zinc-400 mt-1">
+                  Live desktop client telemetry & compliance watchdog for all active employees.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="px-3 py-1 rounded-full text-xs font-bold bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-zinc-300">
+                  {totalRoster} Monitored Employees
+                </span>
+              </div>
+            </div>
+
+            {/* Macro Health Ratio Stacked Bar */}
+            <div className="bg-gray-50 dark:bg-zinc-800/40 p-3.5 rounded-2xl border border-gray-100 dark:border-zinc-800">
+              <div className="flex items-center justify-between text-xs font-semibold mb-2 text-gray-600 dark:text-zinc-300">
+                <span>Fleet Compliance Overview</span>
+                <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">
+                  {activePct}% Active on Shift
+                </span>
+              </div>
+              <div className="h-3 w-full bg-gray-200 dark:bg-zinc-700 rounded-full overflow-hidden flex">
+                <div
+                  style={{ width: `${activePct}%` }}
+                  className="bg-emerald-500 transition-all duration-500"
+                  title={`Active: ${activeCount} (${activePct}%)`}
+                />
+                <div
+                  style={{ width: `${stoppedPct}%` }}
+                  className="bg-red-500 transition-all duration-500"
+                  title={`App Stopped: ${stoppedCount} (${stoppedPct}%)`}
+                />
+                <div
+                  style={{ width: `${neverInstalledPct}%` }}
+                  className="bg-amber-500 transition-all duration-500"
+                  title={`Never Installed: ${neverInstalledCount} (${neverInstalledPct}%)`}
+                />
+                <div
+                  style={{ width: `${offDutyPct}%` }}
+                  className="bg-gray-300 dark:bg-zinc-600 transition-all duration-500"
+                  title={`Off-Duty: ${offDutyCount} (${offDutyPct}%)`}
+                />
+              </div>
+
+              {/* Legend */}
+              <div className="flex flex-wrap items-center gap-4 mt-2.5 text-[11px] font-medium text-gray-500 dark:text-zinc-400">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                  Active: <strong className="text-gray-800 dark:text-zinc-200">{activeCount}</strong>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-red-500"></span>
+                  Stopped / Missing: <strong className="text-gray-800 dark:text-zinc-200">{stoppedCount}</strong>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
+                  Never Installed: <strong className="text-gray-800 dark:text-zinc-200">{neverInstalledCount}</strong>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-gray-400"></span>
+                  Off-Duty: <strong className="text-gray-800 dark:text-zinc-200">{offDutyCount}</strong>
+                </span>
+              </div>
+            </div>
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Quick Triage Banner if Tampered/Stopped Apps detected */}
+          {stoppedCount > 0 && filterTab !== 'TAMPER' && (
+            <div className="p-3.5 rounded-2xl bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-fade-in">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-3 w-3 relative">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500"></span>
+                </span>
+                <div>
+                  <span className="text-xs font-bold text-red-900 dark:text-red-300">
+                    {stoppedCount} Employee{stoppedCount > 1 ? 's' : ''} Closed Desktop App During Shift
+                  </span>
+                  <p className="text-[11px] text-red-700 dark:text-red-400">
+                    Watchdog detected app exit or missing heartbeat during designated working hours.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setFilterTab('TAMPER')}
+                className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-sm transition-all whitespace-nowrap cursor-pointer flex items-center gap-1.5"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" /> Triage {stoppedCount} Flagged
+              </button>
+            </div>
+          )}
+
+          {/* Controls: Search, Team Filter, Status Tabs, Page Size */}
+          <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 pt-2">
+            {/* Filter Tabs */}
+            <div className="flex flex-wrap items-center gap-1.5 p-1 bg-gray-100 dark:bg-zinc-800/60 rounded-2xl text-xs font-semibold">
+              <button
+                onClick={() => setFilterTab('ALL')}
+                className={`px-3 py-1.5 rounded-xl transition-all ${
+                  filterTab === 'ALL'
+                    ? 'bg-white dark:bg-zinc-900 text-gray-900 dark:text-white shadow-sm'
+                    : 'text-gray-500 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white'
+                }`}
+              >
+                All ({summaryStats?.total ?? activeUsersList.length})
+              </button>
+              <button
+                onClick={() => setFilterTab('ACTIVE')}
+                className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 ${
+                  filterTab === 'ACTIVE'
+                    ? 'bg-white dark:bg-zinc-900 text-emerald-600 dark:text-emerald-400 shadow-sm'
+                    : 'text-gray-500 hover:text-emerald-600 dark:text-zinc-400 dark:hover:text-emerald-400'
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                Active ({activeCount})
+              </button>
+              <button
+                onClick={() => setFilterTab('TAMPER')}
+                className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 ${
+                  filterTab === 'TAMPER'
+                    ? 'bg-white dark:bg-zinc-900 text-red-600 dark:text-red-400 shadow-sm'
+                    : 'text-gray-500 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400'
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
+                App Stopped ({stoppedCount})
+              </button>
+              <button
+                onClick={() => setFilterTab('NEVER_INSTALLED')}
+                className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 ${
+                  filterTab === 'NEVER_INSTALLED'
+                    ? 'bg-white dark:bg-zinc-900 text-amber-600 dark:text-amber-400 shadow-sm'
+                    : 'text-gray-500 hover:text-amber-600 dark:text-zinc-400 dark:hover:text-amber-400'
+                }`}
+              >
+                <AlertTriangle className="w-3 h-3 text-amber-500" />
+                Never Installed ({neverInstalledCount})
+              </button>
+              <button
+                onClick={() => setFilterTab('OFF_DUTY')}
+                className={`px-3 py-1.5 rounded-xl transition-all ${
+                  filterTab === 'OFF_DUTY'
+                    ? 'bg-white dark:bg-zinc-900 text-gray-700 dark:text-zinc-300 shadow-sm'
+                    : 'text-gray-500 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white'
+                }`}
+              >
+                Off-Duty ({offDutyCount})
+              </button>
+            </div>
+
+            {/* Search & Team Filter & Page Size */}
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Search Box */}
+              <div className="relative min-w-[200px] flex-1 sm:flex-initial">
+                <Search className="w-4 h-4 text-gray-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search by name, email, project..."
+                  className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-zinc-800 bg-gray-50 dark:bg-zinc-800/40 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-desktime-green transition-all"
+                />
+                {searchQuery && (
+                  <button
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2.5 top-2 text-xs text-gray-400 hover:text-gray-600 dark:hover:text-zinc-200"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+
+              {/* Team Selector */}
+              {availableTeams.length > 0 && (
+                <div className="relative">
+                  <select
+                    value={selectedTeamFilter}
+                    onChange={(e) => setSelectedTeamFilter(e.target.value)}
+                    className="pl-3 pr-7 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-zinc-800 bg-gray-50 dark:bg-zinc-800/40 text-gray-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-desktime-green transition-all cursor-pointer"
+                  >
+                    <option value="ALL">All Teams</option>
+                    {availableTeams.map((teamName) => (
+                      <option key={teamName} value={teamName}>
+                        {teamName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Rows Per Page */}
+              <div className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-zinc-400">
+                <select
+                  value={pageSize}
+                  onChange={(e) => setPageSize(Number(e.target.value))}
+                  className="px-2 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-zinc-800 bg-gray-50 dark:bg-zinc-800/40 text-gray-700 dark:text-zinc-200 focus:outline-none cursor-pointer"
+                >
+                  <option value={10}>10 / page</option>
+                  <option value={25}>25 / page</option>
+                  <option value={50}>50 / page</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Paginated Employee Table */}
+          <div className="overflow-x-auto rounded-2xl border border-gray-100 dark:border-zinc-800">
             <table className="w-full text-sm text-left text-gray-500 dark:text-zinc-400">
-              <thead className="text-xs text-gray-400 uppercase bg-gray-50 dark:bg-zinc-800/50">
+              <thead className="text-xs text-gray-400 uppercase bg-gray-50/80 dark:bg-zinc-800/50">
                 <tr>
-                  <th scope="col" className="px-6 py-3">Employee</th>
-                  <th scope="col" className="px-6 py-3">Status</th>
-                  <th scope="col" className="px-6 py-3">Current Project</th>
-                  <th scope="col" className="px-6 py-3">Current Task</th>
-                  <th scope="col" className="px-6 py-3">Clock-In Time</th>
-                  <th scope="col" className="px-6 py-3">Last Active</th>
+                  <th scope="col" className="px-5 py-3">Employee</th>
+                  <th scope="col" className="px-5 py-3">Desktop App Health</th>
+                  <th scope="col" className="px-5 py-3">Current Project / Task</th>
+                  <th scope="col" className="px-5 py-3">Clock-In Time</th>
+                  <th scope="col" className="px-5 py-3">Location</th>
+                  <th scope="col" className="px-5 py-3">Last Contact</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
-                {activeUsersList.map((emp) => (
-                  <tr key={emp.userId} className="hover:bg-gray-50 dark:hover:bg-zinc-800/30 transition-colors">
-                    <td className="px-6 py-4 font-semibold text-gray-900 dark:text-zinc-100 flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-full bg-desktime-green text-white flex items-center justify-center font-bold text-sm uppercase">
-                        {emp.firstName[0]}{emp.lastName[0]}
-                      </div>
-                      <div>
-                        <p>{emp.firstName} {emp.lastName}</p>
-                        <p className="text-xs font-normal text-gray-400">{emp.email}</p>
-                      </div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold ${
-                        emp.status === 'TRACKING'
-                          ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400'
-                          : emp.status === 'IDLE'
-                          ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/20 dark:text-amber-400'
-                          : 'bg-gray-100 text-gray-500 dark:bg-zinc-800 dark:text-zinc-400'
-                      }`}>
-                        <span className={`h-2 w-2 rounded-full ${
-                          emp.status === 'TRACKING' ? 'bg-emerald-500' : emp.status === 'IDLE' ? 'bg-amber-500' : 'bg-gray-400'
-                        }`}></span>
-                        {emp.status}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 font-medium text-gray-700 dark:text-zinc-300">
-                      {emp.currentProject ? emp.currentProject.name : '-'}
-                    </td>
-                    <td className="px-6 py-4 text-gray-600 dark:text-zinc-400">
-                      {emp.currentTask ? emp.currentTask.name : '-'}
-                    </td>
-                    <td className="px-6 py-4">
-                      {emp.clockInTime ? new Date(emp.clockInTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-'}
-                    </td>
-                    <td className="px-6 py-4 text-xs font-semibold">
-                      {new Date(emp.lastHeartbeat).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                    </td>
-                  </tr>
-                ))}
-                {activeUsersList.length === 0 && (
+                {paginatedUsers.map((emp) => {
+                  const comp = emp.compliance;
+                  const isTampered =
+                    comp?.code === 'APP_STOPPED' || comp?.code === 'APP_MISSING';
+                  const isNeverInstalled = comp?.code === 'NEVER_INSTALLED';
+                  const isActive = emp.status === 'TRACKING';
+
+                  return (
+                    <tr
+                      key={emp.userId}
+                      className={`transition-colors ${
+                        isTampered
+                          ? 'bg-red-50/40 dark:bg-red-950/10 hover:bg-red-50 dark:hover:bg-red-950/20'
+                          : 'hover:bg-gray-50 dark:hover:bg-zinc-800/30'
+                      }`}
+                    >
+                      {/* Employee Details */}
+                      <td className="px-5 py-3.5 font-semibold text-gray-900 dark:text-zinc-100">
+                        <div className="flex items-center gap-3">
+                          <div
+                            className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs uppercase text-white shadow-sm shrink-0 ${
+                              isTampered
+                                ? 'bg-red-500'
+                                : isNeverInstalled
+                                ? 'bg-amber-500'
+                                : isActive
+                                ? 'bg-desktime-green'
+                                : 'bg-gray-400'
+                            }`}
+                          >
+                            {emp.firstName?.[0] || 'U'}
+                            {emp.lastName?.[0] || ''}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <p className="leading-tight truncate">
+                                {emp.firstName} {emp.lastName}
+                              </p>
+                              {emp.team && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-zinc-300 shrink-0">
+                                  {emp.team}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs font-normal text-gray-400 leading-tight mt-0.5 truncate">
+                              {emp.email}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+
+                      {/* Desktop App Health Column */}
+                      <td className="px-5 py-3.5">
+                        <div className="flex flex-col gap-1">
+                          {/* Compliance Badge */}
+                          {comp?.severity === 'danger' && (
+                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-500/20 animate-pulse">
+                              <ShieldAlert className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                              {comp.label}
+                            </span>
+                          )}
+                          {comp?.severity === 'warning' && (
+                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400 border border-amber-500/20">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                              {comp.label}
+                            </span>
+                          )}
+                          {comp?.severity === 'success' && (
+                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-500/20">
+                              <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                              {comp.label}
+                            </span>
+                          )}
+                          {comp?.severity === 'neutral' && (
+                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300">
+                              <Laptop className="w-3.5 h-3.5 text-gray-500 dark:text-zinc-400" />
+                              {comp.label}
+                            </span>
+                          )}
+
+                          {/* Detail explanation */}
+                          <span
+                            className={`text-[11px] font-medium leading-tight ${
+                              isTampered
+                                ? 'text-red-600 dark:text-red-400 font-semibold'
+                                : isNeverInstalled
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-gray-400 dark:text-zinc-500'
+                            }`}
+                          >
+                            {comp?.detail || 'No telemetry reported'}
+                          </span>
+                        </div>
+                      </td>
+
+                      {/* Current Project / Task */}
+                      <td className="px-5 py-3.5">
+                        {emp.currentProject ? (
+                          <div>
+                            <p className="font-semibold text-gray-800 dark:text-zinc-200 text-xs">
+                              {typeof emp.currentProject === 'object' ? emp.currentProject.name : emp.currentProject}
+                            </p>
+                            {emp.currentTask && (
+                              <p className="text-[11px] text-gray-400 dark:text-zinc-400 mt-0.5">
+                                {typeof emp.currentTask === 'object' ? emp.currentTask.name : emp.currentTask}
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-gray-400 text-xs">-</span>
+                        )}
+                      </td>
+
+                      {/* Clock-In Time */}
+                      <td className="px-5 py-3.5 text-xs font-medium">
+                        {emp.clockInTime ? (
+                          <span className="text-gray-700 dark:text-zinc-300">
+                            {new Date(emp.clockInTime).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        ) : (
+                          <span className="text-gray-400">Not clocked in</span>
+                        )}
+                      </td>
+
+                      {/* Location */}
+                      <td className="px-5 py-3.5">
+                        {emp.clockInLatitude && emp.clockInLongitude ? (
+                          <div className="flex flex-col gap-1">
+                            <a
+                              href={`https://www.google.com/maps?q=${emp.clockInLatitude},${emp.clockInLongitude}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 font-bold"
+                            >
+                              <span>
+                                Map ({emp.clockInLatitude.toFixed(2)},{' '}
+                                {emp.clockInLongitude.toFixed(2)})
+                              </span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                            <div className="flex items-center gap-1 flex-wrap">
+                              {emp.locationSource === 'GPS_WIFI' ? (
+                                <span className="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300 px-1.5 py-0.5 rounded text-[10px] font-semibold border border-emerald-500/20" title="Triangulated via high-accuracy Wi-Fi/GPS">
+                                  📍 Wi-Fi / GPS (Precise)
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-300 px-1.5 py-0.5 rounded text-[10px] font-semibold border border-amber-500/20" title="Determined via telecom internet provider gateway">
+                                  🌐 ISP Gateway (Approx)
+                                </span>
+                              )}
+                              {emp.locationFlagged && (
+                                <span className="inline-flex items-center gap-1 w-fit bg-red-50 text-red-600 dark:bg-red-950/20 dark:text-red-400 px-1.5 py-0.5 rounded text-[10px] font-bold border border-red-500/20">
+                                  <AlertCircle className="w-3 h-3" /> Remote / Flagged
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-gray-400 text-xs">-</span>
+                        )}
+                      </td>
+
+                      {/* Last Contact */}
+                      <td className="px-5 py-3.5 text-xs">
+                        <div className="flex items-center gap-1.5">
+                          {isActive && (
+                            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
+                          )}
+                          <span
+                            className={`font-semibold ${
+                              isTampered
+                                ? 'text-red-600 dark:text-red-400'
+                                : 'text-gray-600 dark:text-zinc-300'
+                            }`}
+                          >
+                            {formatLastSeen(emp.lastHeartbeat)}
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+
+                {paginatedUsers.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-6 py-8 text-center text-gray-400">
-                      No employees are currently active or online.
+                    <td colSpan={6} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
+                      <div className="max-w-sm mx-auto flex flex-col items-center">
+                        <Users className="w-8 h-8 text-gray-300 dark:text-zinc-600 mb-2" />
+                        <p className="font-semibold text-gray-700 dark:text-zinc-300 text-sm">
+                          No employees match your filter criteria
+                        </p>
+                        <p className="text-xs text-gray-400 mt-1">
+                          Try adjusting search terms, team filter, or status tab.
+                        </p>
+                        {(searchQuery || selectedTeamFilter !== 'ALL' || filterTab !== 'ALL') && (
+                          <button
+                            onClick={() => {
+                              setSearchQuery('');
+                              setSelectedTeamFilter('ALL');
+                              setFilterTab('ALL');
+                            }}
+                            className="mt-3 px-3 py-1.5 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-xs font-bold text-gray-700 dark:text-zinc-200 transition-all cursor-pointer"
+                          >
+                            Reset all filters
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
           </div>
+
+          {/* Pagination Controls */}
+          {totalFiltered > 0 && (
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 text-xs text-gray-500 dark:text-zinc-400">
+              <div>
+                Showing <strong className="text-gray-900 dark:text-white">{startIndex + 1}</strong> to{' '}
+                <strong className="text-gray-900 dark:text-white">
+                  {Math.min(startIndex + pageSize, totalFiltered)}
+                </strong>{' '}
+                of <strong className="text-gray-900 dark:text-white">{totalFiltered}</strong> employees
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={currentPage <= 1}
+                  className={`px-3 py-1.5 rounded-xl flex items-center gap-1 border transition-all ${
+                    currentPage <= 1
+                      ? 'border-gray-200 dark:border-zinc-800 text-gray-300 dark:text-zinc-600 cursor-not-allowed'
+                      : 'border-gray-200 dark:border-zinc-800 text-gray-700 dark:text-zinc-300 hover:bg-gray-50 dark:hover:bg-zinc-800 cursor-pointer'
+                  }`}
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" /> Previous
+                </button>
+
+                <span className="px-3 py-1 font-semibold text-gray-700 dark:text-zinc-300">
+                  Page {currentPage} of {totalPages}
+                </span>
+
+                <button
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={currentPage >= totalPages}
+                  className={`px-3 py-1.5 rounded-xl flex items-center gap-1 border transition-all ${
+                    currentPage >= totalPages
+                      ? 'border-gray-200 dark:border-zinc-800 text-gray-300 dark:text-zinc-600 cursor-not-allowed'
+                      : 'border-gray-200 dark:border-zinc-800 text-gray-700 dark:text-zinc-300 hover:bg-gray-50 dark:hover:bg-zinc-800 cursor-pointer'
+                  }`}
+                >
+                  Next <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

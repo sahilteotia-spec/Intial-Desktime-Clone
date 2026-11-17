@@ -6,7 +6,6 @@ import {
   Download,
   FileSpreadsheet,
   FileText,
-  FileImage,
   RefreshCw,
   Search,
   User,
@@ -20,6 +19,8 @@ interface ReportRow {
   teamName: string;
   totalTimeSec: number;
   activeTimeSec: number;
+  coreTimeSec?: number;
+  passiveTimeSec?: number;
   idleTimeSec: number;
   productiveTimeSec: number;
   unproductiveTimeSec: number;
@@ -37,6 +38,7 @@ interface Employee {
   firstName: string;
   lastName: string;
   email: string;
+  role?: string;
 }
 
 export const Reports: React.FC = () => {
@@ -55,8 +57,8 @@ export const Reports: React.FC = () => {
     return new Date().toISOString().split('T')[0];
   };
 
-  // Filter States
-  const [startDate, setStartDate] = useState(getStartOfWeek());
+  // Filter States (defaults to today; users can filter range if desired)
+  const [startDate, setStartDate] = useState(getToday());
   const [endDate, setEndDate] = useState(getToday());
   const [selectedTeamId, setSelectedTeamId] = useState('');
   const [selectedUserId, setSelectedUserId] = useState(isAdmin ? '' : user?.id || '');
@@ -86,7 +88,8 @@ export const Reports: React.FC = () => {
         }
         if (usersRes.ok) {
           const data = await usersRes.json();
-          setEmployees(data.users);
+          // Exclude System Administrators from employee reports selection
+          setEmployees((data.users || []).filter((u: any) => u.role !== 'ADMIN'));
         }
       } catch (err) {
         console.error('Error fetching filters data', err);
@@ -96,11 +99,17 @@ export const Reports: React.FC = () => {
     fetchFiltersMetadata();
   }, [user, isAdmin]);
 
+  const getDateRangeQuery = () => {
+    const start = new Date(`${startDate}T00:00:00`).toISOString();
+    const end = new Date(`${endDate}T23:59:59.999`).toISOString();
+    return `startDate=${encodeURIComponent(start)}&endDate=${encodeURIComponent(end)}`;
+  };
+
   // Fetch Report Data
   const fetchReport = async () => {
     setIsLoading(true);
     try {
-      let url = `/api/reports/data?startDate=${startDate}T00:00:00.000Z&endDate=${endDate}T23:59:59.999Z`;
+      let url = `/api/reports/data?${getDateRangeQuery()}`;
       if (selectedTeamId) {
         url += `&teamId=${selectedTeamId}`;
       }
@@ -127,15 +136,14 @@ export const Reports: React.FC = () => {
   const formatDuration = (totalSecs: number) => {
     const h = Math.floor(totalSecs / 3600);
     const m = Math.floor((totalSecs % 3600) / 60);
-    const s = totalSecs % 60;
-    return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    return `${h}h ${m}m`;
   };
 
   // Generate Download URL with token appended (since standard tag downloads don't include Auth Headers easily, we authenticate via query parameter or we fetch as blob. 
   // Let's implement full Blob downloads using fetchWithAuth so it's fully secure and uses the exact HTTP Authorization header!)
   const downloadReport = async (format: 'csv' | 'xlsx' | 'pdf') => {
     try {
-      let url = `/api/reports/export/${format}?startDate=${startDate}T00:00:00.000Z&endDate=${endDate}T23:59:59.999Z`;
+      let url = `/api/reports/export/${format}?${getDateRangeQuery()}`;
       if (selectedTeamId) {
         url += `&teamId=${selectedTeamId}`;
       }
@@ -322,6 +330,8 @@ export const Reports: React.FC = () => {
                   <th scope="col" className="px-6 py-4">Team</th>
                   <th scope="col" className="px-6 py-4">Total Time</th>
                   <th scope="col" className="px-6 py-4">Active Time</th>
+                  <th scope="col" className="px-6 py-4 text-blue-600 dark:text-blue-400">Core Shift</th>
+                  <th scope="col" className="px-6 py-4 text-purple-600 dark:text-purple-400">Passive / Overtime</th>
                   <th scope="col" className="px-6 py-4">Idle Time</th>
                   <th scope="col" className="px-6 py-4">Productive Time</th>
                   <th scope="col" className="px-6 py-4">Unproductive Time</th>
@@ -343,6 +353,12 @@ export const Reports: React.FC = () => {
                       {formatDuration(row.totalTimeSec)}
                     </td>
                     <td className="px-6 py-4 font-mono">{formatDuration(row.activeTimeSec)}</td>
+                    <td className="px-6 py-4 font-mono text-blue-600 dark:text-blue-400 font-medium">
+                      {formatDuration(row.coreTimeSec || 0)}
+                    </td>
+                    <td className="px-6 py-4 font-mono text-purple-600 dark:text-purple-400 font-medium">
+                      {formatDuration(row.passiveTimeSec || 0)}
+                    </td>
                     <td className="px-6 py-4 font-mono text-amber-600 dark:text-amber-500">
                       {formatDuration(row.idleTimeSec)}
                     </td>
@@ -368,7 +384,7 @@ export const Reports: React.FC = () => {
                 ))}
                 {reportData.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
+                    <td colSpan={11} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
                       No report logs found for selected filters and date ranges.
                     </td>
                   </tr>

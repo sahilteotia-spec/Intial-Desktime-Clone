@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Clock, Mail, Lock, ShieldCheck } from 'lucide-react';
+import { Clock, Mail, Lock, ShieldCheck, Eye, EyeOff } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 export const Login: React.FC = () => {
@@ -10,6 +10,7 @@ export const Login: React.FC = () => {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -38,7 +39,7 @@ export const Login: React.FC = () => {
           <div className="flex items-center space-x-2 text-3xl font-extrabold tracking-tight mb-2">
             <Clock className="w-9 h-9 text-desktime-green" />
             <span className="text-gray-900 dark:text-white">
-              DeskTime<span className="text-desktime-green">Clone</span>
+              Steady<span className="text-desktime-green">Rabbit</span>
             </span>
           </div>
           <p className="text-sm text-gray-500 dark:text-zinc-400">
@@ -84,13 +85,21 @@ export const Login: React.FC = () => {
                 <Lock className="w-5 h-5" />
               </span>
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full pl-10 pr-4 py-3 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent focus:ring-2 focus:ring-desktime-green focus:border-transparent outline-none dark:text-white"
+                className="w-full pl-10 pr-11 py-3 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent focus:ring-2 focus:ring-desktime-green focus:border-transparent outline-none dark:text-white"
               />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                className="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-gray-600 dark:hover:text-zinc-200 transition-colors focus:outline-none"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+              >
+                {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+              </button>
             </div>
           </div>
 

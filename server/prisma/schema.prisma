@@ -23,6 +23,12 @@ model User {
   firstName    String
   lastName     String
   avatarUrl    String?
+  mustChangePassword Boolean   @default(false)
+  lastDesktopPing    DateTime?
+  desktopInstalled   Boolean   @default(false)
+  desktopAppVersion  String?
+  desktopStatus      String?   @default("OFFLINE")
+  desktopClosedAt    DateTime?
   roleId       String
   role         Role          @relation(fields: [roleId], references: [id])
   teamId       String?
@@ -49,6 +55,7 @@ model Team {
   managerId   String?
   manager     User?    @relation("TeamManager", fields: [managerId], references: [id], onDelete: SetNull)
   members     User[]   @relation("TeamMembers")
+  productivityRules TeamProductivityRule[]
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 }
@@ -86,6 +93,15 @@ model Attendance {
   clockIn   DateTime
   clockOut  DateTime?
   status    String    @default("PRESENT") // PRESENT, LATE, ABSENT
+  
+  // Geolocation fields
+  clockInLatitude   Float?
+  clockInLongitude  Float?
+  clockOutLatitude  Float?
+  clockOutLongitude Float?
+  locationSource    String?   @default("ISP_IP") // GPS_WIFI, ISP_IP
+  locationFlagged   Boolean   @default(false)
+
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 
@@ -135,6 +151,7 @@ model Screenshot {
   timeEntryId String?
   timeEntry   TimeEntry? @relation(fields: [timeEntryId], references: [id], onDelete: SetNull)
   imageUrl    String
+  appName     String?
   isBlurred   Boolean    @default(true)
   timestamp   DateTime
   createdAt   DateTime   @default(now())
@@ -193,4 +210,17 @@ model Notification {
   message   String
   isRead    Boolean  @default(false)
   createdAt DateTime @default(now())
+}
+
+model TeamProductivityRule {
+  id        String   @id @default(uuid())
+  teamId    String?  // null indicates global company-wide default rule
+  team      Team?    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  appName   String   // e.g., "Naukri", "LinkedIn", "Visual Studio Code", "Instagram"
+  pattern   String?  // Substring or pattern for matching windowTitle or process name
+  category  String   @default("PRODUCTIVE") // PRODUCTIVE, UNPRODUCTIVE, NEUTRAL
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([teamId, appName])
 }

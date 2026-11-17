@@ -15,8 +15,7 @@ const querySchema = z.object({
 const formatDuration = (totalSecs: number) => {
   const h = Math.floor(totalSecs / 3600);
   const m = Math.floor((totalSecs % 3600) / 60);
-  const s = totalSecs % 60;
-  return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  return `${h}h ${m}m`;
 };
 
 export class ReportController {
@@ -38,10 +37,10 @@ export class ReportController {
       res.setHeader('Content-Type', 'text/csv');
       res.setHeader('Content-Disposition', 'attachment; filename=desktime-report.csv');
 
-      let csv = 'Employee,Team,Total Time,Active Time,Idle Time,Productive Time,Unproductive Time,Neutral Time,Productivity Score (%)\n';
+      let csv = 'Employee,Team,Total Time,Core Shift Time (09:00-20:00),Passive / Overtime,Active Time,Idle Time,Productive Time,Unproductive Time,Neutral Time,Productivity Score (%)\n';
       
       for (const row of data) {
-        csv += `"${row.employeeName}","${row.teamName}",${formatDuration(row.totalTimeSec)},${formatDuration(row.activeTimeSec)},${formatDuration(row.idleTimeSec)},${formatDuration(row.productiveTimeSec)},${formatDuration(row.unproductiveTimeSec)},${formatDuration(row.neutralTimeSec)},${row.productivityScore}\n`;
+        csv += `"${row.employeeName}","${row.teamName}",${formatDuration(row.totalTimeSec)},${formatDuration(row.coreTimeSec)},${formatDuration(row.passiveTimeSec)},${formatDuration(row.activeTimeSec)},${formatDuration(row.idleTimeSec)},${formatDuration(row.productiveTimeSec)},${formatDuration(row.unproductiveTimeSec)},${formatDuration(row.neutralTimeSec)},${row.productivityScore}\n`;
       }
 
       res.status(200).send(csv);
@@ -62,6 +61,8 @@ export class ReportController {
         { header: 'Employee', key: 'employee', width: 25 },
         { header: 'Team', key: 'team', width: 20 },
         { header: 'Total Time', key: 'total', width: 15 },
+        { header: 'Core Shift Time', key: 'core', width: 18 },
+        { header: 'Passive / Overtime', key: 'passive', width: 18 },
         { header: 'Active Time', key: 'active', width: 15 },
         { header: 'Idle Time', key: 'idle', width: 15 },
         { header: 'Productive Time', key: 'productive', width: 18 },
@@ -78,6 +79,8 @@ export class ReportController {
           employee: row.employeeName,
           team: row.teamName,
           total: formatDuration(row.totalTimeSec),
+          core: formatDuration(row.coreTimeSec),
+          passive: formatDuration(row.passiveTimeSec),
           active: formatDuration(row.activeTimeSec),
           idle: formatDuration(row.idleTimeSec),
           productive: formatDuration(row.productiveTimeSec),

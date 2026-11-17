@@ -68,7 +68,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, setIsOpen }) => {
       name: 'Settings',
       path: '/settings',
       icon: <Settings className="w-5 h-5" />,
-      roles: ['ADMIN'],
+      roles: ['ADMIN', 'EMPLOYEE'],
     },
   ];
 

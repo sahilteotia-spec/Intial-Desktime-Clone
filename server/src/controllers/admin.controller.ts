@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import prisma from '../config/db';
+import redis from '../config/redis';
 import { AuthService } from '../services/auth.service';
 import { TimeService } from '../services/time.service';
 import { AppError } from '../middleware/errorHandler';
@@ -8,7 +9,7 @@ import { AppError } from '../middleware/errorHandler';
 // Schemas
 const createUserSchema = z.object({
   email: z.string().email(),
-  password: z.string().min(6),
+  password: z.string().min(6).optional(),
   firstName: z.string().min(1),
   lastName: z.string().min(1),
   roleId: z.string(),
@@ -57,31 +58,184 @@ const settingsSchema = z.object({
   trackApps: z.boolean(),
 });
 
+interface ComplianceResult {
+  code: 'ONLINE' | 'IDLE' | 'APP_STOPPED' | 'APP_TERMINATED' | 'APP_CRASHED' | 'ON_BREAK' | 'APP_MISSING' | 'NEVER_INSTALLED' | 'OFF_DUTY';
+  label: string;
+  severity: 'success' | 'warning' | 'danger' | 'neutral';
+  detail: string;
+}
+
+function calculateAppCompliance(user: any, settings: any, live?: any, crashData?: any): ComplianceResult {
+  const now = new Date();
+  const lastPing = user.lastDesktopPing ? new Date(user.lastDesktopPing) : null;
+
+  if (crashData) {
+    const crashTime = crashData.timestamp ? new Date(crashData.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'recently';
+    return {
+      code: 'APP_CRASHED',
+      label: `⚠️ App Crash at ${crashTime}`,
+      severity: 'danger',
+      detail: `App encountered an error: ${crashData.reason || 'Unexpected crash'}`,
+    };
+  }
+
+  if (live && (live.status === 'BREAK' || live.breakActive)) {
+    return {
+      code: 'ON_BREAK',
+      label: '☕ On Break (30m)',
+      severity: 'warning',
+      detail: 'Employee is on private scheduled break',
+    };
+  }
+
+  if (!user.desktopInstalled && !lastPing) {
+    return {
+      code: 'NEVER_INSTALLED',
+      label: 'Never Installed',
+      severity: 'warning',
+      detail: 'Desktop tracker has never connected from this account',
+    };
+  }
+
+  if (live && live.status === 'TRACKING') {
+    return {
+      code: 'ONLINE',
+      label: 'Connected & Tracking',
+      severity: 'success',
+      detail: 'Active desktop session running',
+    };
+  }
+
+  if (live && live.status === 'IDLE') {
+    return {
+      code: 'IDLE',
+      label: 'Away / Idle',
+      severity: 'warning',
+      detail: 'App running, user stepped away',
+    };
+  }
+
+  if (!lastPing) {
+    return {
+      code: 'NEVER_INSTALLED',
+      label: 'Never Installed',
+      severity: 'warning',
+      detail: 'No desktop connection recorded',
+    };
+  }
+
+  const diffMinutes = Math.floor((now.getTime() - lastPing.getTime()) / (1000 * 60));
+  const isToday = lastPing.toDateString() === now.toDateString();
+
+  // If live heartbeat is streaming and client has not disconnected
+  const isCurrentlyOnline = live && live.status !== 'OFFLINE' && user.desktopStatus !== 'OFFLINE' && diffMinutes < 1;
+
+  if (isCurrentlyOnline) {
+    return {
+      code: live.status === 'IDLE' ? 'IDLE' : 'ONLINE',
+      label: live.status === 'IDLE' ? 'Away / Idle' : 'Online & Tracking',
+      severity: 'success',
+      detail: 'Connected right now',
+    };
+  }
+
+  // Work hours check (default 09:00 - 20:00)
+  const currentHours = now.getHours() + now.getMinutes() / 60;
+  const [startH, startM] = (settings?.workStartHour || '09:00').split(':').map(Number);
+  const [endH, endM] = (settings?.workEndHour || '20:00').split(':').map(Number);
+  const workStart = startH + startM / 60;
+  const workEnd = endH + endM / 60;
+  const isWorkHours = workStart <= workEnd
+    ? (currentHours >= workStart && currentHours <= workEnd)
+    : (currentHours >= workStart || currentHours <= workEnd);
+
+  if (isToday) {
+    if (isWorkHours) {
+      return {
+        code: 'APP_TERMINATED',
+        label: `🚨 Force Killed at ${lastPing.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+        severity: 'danger',
+        detail: `App was terminated during working hours (offline for ${diffMinutes}m)`,
+      };
+    } else {
+      return {
+        code: 'OFF_DUTY',
+        label: 'Shift Ended / Off-Duty',
+        severity: 'neutral',
+        detail: `Shift completed at ${lastPing.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+      };
+    }
+  } else {
+    const diffDays = Math.floor((now.getTime() - lastPing.getTime()) / (1000 * 60 * 60 * 24));
+    return {
+      code: 'APP_MISSING',
+      label: diffDays <= 1 ? 'Not Connected Today' : `Missing (${diffDays}d offline)`,
+      severity: 'danger',
+      detail: `Last active ${lastPing.toLocaleDateString()} - Possible uninstall or disabled from startup`,
+    };
+  }
+}
+
 export class AdminController {
   // --- Employees Management ---
   static async getUsers(req: Request, res: Response, next: NextFunction) {
     try {
-      const users = await prisma.user.findMany({
-        include: {
-          role: true,
-          team: true,
-        },
-        orderBy: { createdAt: 'desc' },
+      const [settings, users] = await Promise.all([
+        prisma.settings.findUnique({ where: { id: 'global' } }),
+        prisma.user.findMany({
+          include: {
+            role: true,
+            team: true,
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+      ]);
+
+      const onlineStates = await TimeService.getOnlineUsers();
+      const onlineMap = new Map(onlineStates.map((s) => [s.userId, s]));
+
+      // Query Redis for active crash reports for users
+      const crashDataList = await Promise.all(
+        users.map(async (u) => {
+          try {
+            const raw = await redis.get(`user_crash:${u.id}`);
+            return raw ? JSON.parse(raw) : null;
+          } catch {
+            return null;
+          }
+        })
+      );
+      const crashMap = new Map<string, any>();
+      users.forEach((u, idx) => {
+        if (crashDataList[idx]) {
+          crashMap.set(u.id, crashDataList[idx]);
+        }
       });
 
-      const sanitized = users.map((u) => ({
-        id: u.id,
-        email: u.email,
-        firstName: u.firstName,
-        lastName: u.lastName,
-        role: u.role.name,
-        roleId: u.roleId,
-        team: u.team ? { id: u.team.id, name: u.team.name } : null,
-        teamId: u.teamId,
-        isActive: u.isActive,
-        avatarUrl: u.avatarUrl,
-        createdAt: u.createdAt,
-      }));
+      const sanitized = users.map((u) => {
+        const live = onlineMap.get(u.id);
+        const crash = crashMap.get(u.id);
+        const compliance = calculateAppCompliance(u, settings, live, crash);
+        return {
+          id: u.id,
+          email: u.email,
+          firstName: u.firstName,
+          lastName: u.lastName,
+          role: u.role.name,
+          roleId: u.roleId,
+          team: u.team ? { id: u.team.id, name: u.team.name } : null,
+          teamId: u.teamId,
+          isActive: u.isActive,
+          avatarUrl: u.avatarUrl,
+          mustChangePassword: u.mustChangePassword,
+          lastDesktopPing: u.lastDesktopPing,
+          desktopInstalled: u.desktopInstalled,
+          desktopStatus: live ? live.status : u.desktopStatus,
+          desktopClosedAt: u.desktopClosedAt,
+          compliance,
+          createdAt: u.createdAt,
+        };
+      });
 
       res.status(200).json({ status: 'success', users: sanitized });
     } catch (err) {
@@ -97,7 +251,11 @@ export class AdminController {
         throw new AppError('Email already in use', 400);
       }
 
-      const passwordHash = await AuthService.hashPassword(body.password);
+      const initialPassword = body.password && body.password.trim().length >= 6
+        ? body.password.trim()
+        : `Welcome@${Math.floor(1000 + Math.random() * 9000)}`;
+
+      const passwordHash = await AuthService.hashPassword(initialPassword);
       const user = await prisma.user.create({
         data: {
           email: body.email,
@@ -107,6 +265,7 @@ export class AdminController {
           roleId: body.roleId,
           teamId: body.teamId || null,
           isActive: true,
+          mustChangePassword: true,
         },
       });
 
@@ -118,7 +277,7 @@ export class AdminController {
         },
       });
 
-      res.status(201).json({ status: 'success', user });
+      res.status(201).json({ status: 'success', user, tempPassword: initialPassword });
     } catch (err) {
       next(err);
     }
@@ -221,7 +380,10 @@ export class AdminController {
       const hash = await AuthService.hashPassword(newPassword);
       await prisma.user.update({
         where: { id },
-        data: { passwordHash: hash },
+        data: {
+          passwordHash: hash,
+          mustChangePassword: true,
+        },
       });
 
       // Revoke sessions
@@ -427,8 +589,62 @@ export class AdminController {
   // --- Real-time Online Users Widget ---
   static async getOnlineUsers(req: Request, res: Response, next: NextFunction) {
     try {
-      const users = await TimeService.getOnlineUsers();
-      res.status(200).json({ status: 'success', users });
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+
+      const [settings, employees, todayAttendances] = await Promise.all([
+        prisma.settings.findUnique({ where: { id: 'global' } }),
+        prisma.user.findMany({
+          where: { role: { name: 'EMPLOYEE' } },
+          include: { role: true, team: true },
+          orderBy: { firstName: 'asc' },
+        }),
+        prisma.attendance.findMany({
+          where: { date: today },
+        }),
+      ]);
+
+      const attendanceMap = new Map(todayAttendances.map((a) => [a.userId, a]));
+      const onlineStates = await TimeService.getOnlineUsers();
+      const onlineMap = new Map(onlineStates.map((s) => [s.userId, s]));
+
+      const users = employees.map((u) => {
+        const live = onlineMap.get(u.id);
+        const att = attendanceMap.get(u.id);
+        const comp = calculateAppCompliance(u, settings, live);
+
+        return {
+          userId: u.id,
+          email: u.email,
+          firstName: u.firstName,
+          lastName: u.lastName,
+          avatarUrl: u.avatarUrl,
+          team: u.team ? u.team.name : null,
+          role: u.role.name,
+          clockInTime: live?.clockInTime || (att ? att.clockIn.toISOString() : null),
+          currentProject: live?.currentProject || null,
+          currentTask: live?.currentTask || null,
+          status: live ? live.status : (comp.code === 'ONLINE' ? 'TRACKING' : comp.code === 'IDLE' ? 'IDLE' : 'OFFLINE'),
+          lastHeartbeat: u.lastDesktopPing ? u.lastDesktopPing.toISOString() : u.createdAt.toISOString(),
+          desktopInstalled: u.desktopInstalled,
+          compliance: comp,
+          clockInLatitude: att?.clockInLatitude ?? (live?.clockInLatitude || null),
+          clockInLongitude: att?.clockInLongitude ?? (live?.clockInLongitude || null),
+          locationFlagged: att?.locationFlagged ?? (live?.locationFlagged || false),
+          locationSource: (att as any)?.locationSource || live?.locationSource || 'ISP_IP',
+        };
+      });
+
+      const summary = {
+        total: users.length,
+        workingNow: users.filter((u) => u.compliance.code === 'ONLINE').length,
+        idle: users.filter((u) => u.compliance.code === 'IDLE').length,
+        appStoppedOrMissing: users.filter((u) => u.compliance.severity === 'danger').length,
+        neverInstalled: users.filter((u) => u.compliance.code === 'NEVER_INSTALLED').length,
+        offDuty: users.filter((u) => u.compliance.code === 'OFF_DUTY').length,
+      };
+
+      res.status(200).json({ status: 'success', summary, users });
     } catch (err) {
       next(err);
     }
@@ -457,11 +673,250 @@ export class AdminController {
     }
   }
 
+  // --- Attendance Logs list ---
+  static async getAttendanceLogs(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { startDate, endDate, userId } = req.query;
+
+      const where: any = {};
+      if (userId) {
+        where.userId = userId as string;
+      }
+      if (startDate || endDate) {
+        where.date = {};
+        if (startDate) {
+          where.date.gte = new Date(startDate as string);
+        }
+        if (endDate) {
+          where.date.lte = new Date(endDate as string);
+        }
+      }
+
+      const logs = await prisma.attendance.findMany({
+        where,
+        include: {
+          user: {
+            select: {
+              firstName: true,
+              lastName: true,
+              email: true,
+              team: { select: { name: true } }
+            }
+          }
+        },
+        orderBy: { clockIn: 'desc' },
+      });
+
+      res.status(200).json({ status: 'success', attendanceLogs: logs });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // --- Screenshots Gallery list ---
+  static async getScreenshots(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { userId, date } = req.query;
+      if (!userId) {
+        throw new AppError('userId is required', 400);
+      }
+
+      const where: any = { userId: userId as string };
+
+      if (date) {
+        const startOfDay = new Date(date as string);
+        startOfDay.setHours(0, 0, 0, 0);
+
+        const endOfDay = new Date(date as string);
+        endOfDay.setHours(23, 59, 59, 999);
+
+        where.timestamp = {
+          gte: startOfDay,
+          lte: endOfDay,
+        };
+      }
+
+      const screenshots = await prisma.screenshot.findMany({
+        where,
+        orderBy: { timestamp: 'desc' },
+      });
+
+      // Backfill and enrich appName if missing
+      const enrichedScreenshots = await Promise.all(
+        screenshots.map(async (s) => {
+          if (s.appName) return s;
+          const log = await prisma.activityLog.findFirst({
+            where: {
+              userId: s.userId,
+              timestamp: {
+                lte: new Date(s.timestamp.getTime() + 120000),
+                gte: new Date(s.timestamp.getTime() - 300000),
+              },
+            },
+            orderBy: { timestamp: 'desc' },
+          });
+          const appName = log?.appName || 'Desktop Application';
+          await prisma.screenshot.update({
+            where: { id: s.id },
+            data: { appName },
+          }).catch(() => {});
+          return {
+            ...s,
+            appName,
+          };
+        })
+      );
+
+      res.status(200).json({ status: 'success', screenshots: enrichedScreenshots });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   // --- Roles list (for dropdowns) ---
   static async getRoles(req: Request, res: Response, next: NextFunction) {
     try {
       const roles = await prisma.role.findMany();
       res.status(200).json({ status: 'success', roles });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // --- Productivity Rules Management ---
+  static async getProductivityRules(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { teamId } = req.query;
+      const where: any = {};
+      if (teamId === 'global') {
+        where.teamId = null;
+      } else if (teamId) {
+        where.teamId = teamId as string;
+      }
+
+      const rules = await (prisma as any).teamProductivityRule.findMany({
+        where,
+        include: { team: true },
+        orderBy: [{ category: 'asc' }, { appName: 'asc' }],
+      });
+
+      res.status(200).json({ status: 'success', rules });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async createProductivityRule(req: Request, res: Response, next: NextFunction) {
+    try {
+      const schema = z.object({
+        teamId: z.string().nullable().optional(),
+        appName: z.string().min(1),
+        pattern: z.string().optional(),
+        category: z.enum(['PRODUCTIVE', 'UNPRODUCTIVE', 'NEUTRAL']),
+      });
+      const body = schema.parse(req.body);
+
+      const targetTeamId = body.teamId ? body.teamId : null;
+
+      const existing = await (prisma as any).teamProductivityRule.findFirst({
+        where: {
+          teamId: targetTeamId,
+          appName: body.appName.trim(),
+        },
+      });
+
+      let rule;
+      if (existing) {
+        rule = await (prisma as any).teamProductivityRule.update({
+          where: { id: existing.id },
+          data: {
+            pattern: body.pattern ? body.pattern.trim() : null,
+            category: body.category,
+          },
+        });
+      } else {
+        rule = await (prisma as any).teamProductivityRule.create({
+          data: {
+            teamId: targetTeamId,
+            appName: body.appName.trim(),
+            pattern: body.pattern ? body.pattern.trim() : null,
+            category: body.category,
+          },
+        });
+      }
+
+      res.status(200).json({ status: 'success', rule });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async deleteProductivityRule(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { id } = req.params;
+      await (prisma as any).teamProductivityRule.delete({ where: { id } });
+      res.status(200).json({ status: 'success', message: 'Rule deleted' });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async seedPresetRules(req: Request, res: Response, next: NextFunction) {
+    try {
+      const teams = await prisma.team.findMany();
+      const hrTeam = teams.find(t => t.name.toLowerCase().includes('hr') || t.name.toLowerCase().includes('recruit'));
+      const engTeam = teams.find(t => t.name.toLowerCase().includes('eng') || t.name.toLowerCase().includes('tech') || t.name.toLowerCase().includes('dev'));
+
+      const defaultPresets: Array<{ teamId: string | null; appName: string; category: 'PRODUCTIVE' | 'UNPRODUCTIVE' | 'NEUTRAL'; pattern: string | null }> = [
+        // Global defaults
+        { teamId: null, appName: 'Slack', category: 'PRODUCTIVE', pattern: 'slack' },
+        { teamId: null, appName: 'Microsoft Teams', category: 'PRODUCTIVE', pattern: 'teams' },
+        { teamId: null, appName: 'Zoom', category: 'PRODUCTIVE', pattern: 'zoom' },
+        { teamId: null, appName: 'Netflix', category: 'UNPRODUCTIVE', pattern: 'netflix' },
+        { teamId: null, appName: 'Steam / Gaming', category: 'UNPRODUCTIVE', pattern: 'steam' },
+        { teamId: null, appName: 'File Explorer', category: 'NEUTRAL', pattern: 'explorer' },
+        { teamId: null, appName: 'Notepad', category: 'NEUTRAL', pattern: 'notepad' },
+      ];
+
+      // If HR team exists
+      if (hrTeam) {
+        defaultPresets.push(
+          { teamId: hrTeam.id, appName: 'Naukri', category: 'PRODUCTIVE', pattern: 'naukri' },
+          { teamId: hrTeam.id, appName: 'LinkedIn', category: 'PRODUCTIVE', pattern: 'linkedin' },
+          { teamId: hrTeam.id, appName: 'Indeed', category: 'PRODUCTIVE', pattern: 'indeed' },
+          { teamId: hrTeam.id, appName: 'Visual Studio Code', category: 'NEUTRAL', pattern: 'code' },
+        );
+      }
+
+      // If Engineering team exists
+      if (engTeam) {
+        defaultPresets.push(
+          { teamId: engTeam.id, appName: 'Visual Studio Code', category: 'PRODUCTIVE', pattern: 'code' },
+          { teamId: engTeam.id, appName: 'GitHub', category: 'PRODUCTIVE', pattern: 'github' },
+          { teamId: engTeam.id, appName: 'Terminal Console', category: 'PRODUCTIVE', pattern: 'terminal' },
+          { teamId: engTeam.id, appName: 'Postman', category: 'PRODUCTIVE', pattern: 'postman' },
+          { teamId: engTeam.id, appName: 'Naukri', category: 'UNPRODUCTIVE', pattern: 'naukri' },
+          { teamId: engTeam.id, appName: 'Instagram', category: 'UNPRODUCTIVE', pattern: 'instagram' },
+        );
+      }
+
+      for (const p of defaultPresets) {
+        const existing = await (prisma as any).teamProductivityRule.findFirst({
+          where: { teamId: p.teamId, appName: p.appName },
+        });
+        if (existing) {
+          await (prisma as any).teamProductivityRule.update({
+            where: { id: existing.id },
+            data: { category: p.category, pattern: p.pattern },
+          });
+        } else {
+          await (prisma as any).teamProductivityRule.create({
+            data: p,
+          });
+        }
+      }
+
+      res.status(200).json({ status: 'success', message: 'Preset rules initialized successfully' });
     } catch (err) {
       next(err);
     }

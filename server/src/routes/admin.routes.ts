@@ -41,7 +41,19 @@ router.get('/online-users', AdminController.getOnlineUsers);
 // Audit Logs
 router.get('/audit-logs', AdminController.getAuditLogs);
 
+// Attendance Records
+router.get('/attendance', AdminController.getAttendanceLogs);
+
+// Screenshots Gallery
+router.get('/screenshots', AdminController.getScreenshots);
+
 // Roles
 router.get('/roles', AdminController.getRoles);
+
+// Productivity Rules
+router.get('/productivity-rules', AdminController.getProductivityRules);
+router.post('/productivity-rules', AdminController.createProductivityRule);
+router.delete('/productivity-rules/:id', AdminController.deleteProductivityRule);
+router.post('/productivity-rules/seed-presets', AdminController.seedPresetRules);
 
 export default router;

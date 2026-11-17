@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, type ReactNode } from 'react';
 import toast from 'react-hot-toast';
 
 export interface User {
@@ -9,6 +9,7 @@ export interface User {
   role: 'ADMIN' | 'EMPLOYEE';
   avatarUrl: string | null;
   team: { id: string; name: string } | null;
+  mustChangePassword?: boolean;
 }
 
 interface AuthContextType {
@@ -17,6 +18,7 @@ interface AuthContextType {
   isLoading: boolean;
   login: (email: string, password: string, rememberMe: boolean) => Promise<void>;
   logout: () => Promise<void>;
+  changePassword: (newPassword: string, oldPassword?: string) => Promise<void>;
   refreshAccessToken: () => Promise<string | null>;
   fetchWithAuth: (input: RequestInfo, init?: RequestInit) => Promise<Response>;
 }
@@ -73,10 +75,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     activeRefreshPromise = (async () => {
       try {
+        const storedRefreshToken = localStorage.getItem('desktime_refresh_token');
         const res = await fetch('/api/auth/refresh-token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
+          body: JSON.stringify({ refreshToken: storedRefreshToken || undefined }),
         });
 
         if (!res.ok) {
@@ -85,9 +89,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
         const data = await res.json();
         setAccessToken(data.accessToken);
+        try {
+          localStorage.setItem('desktime_auth_token', data.accessToken);
+          if (data.refreshToken) {
+            localStorage.setItem('desktime_refresh_token', data.refreshToken);
+          }
+        } catch (e) {}
         return data.accessToken;
       } catch (err) {
-        setAccessToken(null);
         return null;
       } finally {
         activeRefreshPromise = null;
@@ -107,13 +116,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (res.ok) {
         const data = await res.json();
         setUser(data.user);
-      } else {
-        setUser(null);
-        setAccessToken(null);
+        try {
+          localStorage.setItem('desktime_auth_user', JSON.stringify(data.user));
+        } catch (e) {}
       }
     } catch (err) {
-      setUser(null);
-      setAccessToken(null);
+      console.warn('loadCurrentUser warning:', err);
     } finally {
       setIsLoading(false);
     }
@@ -134,20 +142,57 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setAccessToken(data.accessToken);
     setUser(data.user);
+    try {
+      localStorage.setItem('desktime_auth_token', data.accessToken);
+      if (data.refreshToken) {
+        localStorage.setItem('desktime_refresh_token', data.refreshToken);
+      }
+      localStorage.setItem('desktime_auth_user', JSON.stringify(data.user));
+    } catch (e) {}
     toast.success(`Welcome back, ${data.user.firstName}!`);
+  };
+
+  const changePassword = async (newPassword: string, oldPassword?: string) => {
+    const res = await fetchWithAuth('/api/auth/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ newPassword, oldPassword }),
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.message || 'Failed to update password');
+    }
+
+    if (user) {
+      const updatedUser = { ...user, mustChangePassword: false };
+      setUser(updatedUser);
+      try {
+        localStorage.setItem('desktime_auth_user', JSON.stringify(updatedUser));
+      } catch (e) {}
+    }
+    toast.success('Password updated successfully');
   };
 
   const logout = async () => {
     try {
+      const storedRefreshToken = localStorage.getItem('desktime_refresh_token');
       await fetch('/api/auth/logout', { 
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
+        body: JSON.stringify({ refreshToken: storedRefreshToken }),
       });
     } catch (e) {
       console.error('Logout error', e);
     } finally {
       setUser(null);
       setAccessToken(null);
+      try {
+        localStorage.removeItem('desktime_auth_token');
+        localStorage.removeItem('desktime_refresh_token');
+        localStorage.removeItem('desktime_auth_user');
+      } catch (e) {}
       toast.success('Logged out successfully');
     }
   };
@@ -155,10 +200,30 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // Run on startup
   useEffect(() => {
     const initAuth = async () => {
-      const token = await refreshAccessToken();
-      if (token) {
-        await loadCurrentUser(token);
-      } else {
+      // 1. Immediately restore cached session so user never sees an unnecessary login screen
+      const cachedToken = localStorage.getItem('desktime_auth_token');
+      const cachedUser = localStorage.getItem('desktime_auth_user');
+      if (cachedToken && cachedUser) {
+        try {
+          setUser(JSON.parse(cachedUser));
+          setAccessToken(cachedToken);
+          setIsLoading(false);
+        } catch (e) {}
+      }
+
+      // 2. Validate / refresh in background
+      try {
+        const token = await refreshAccessToken();
+        if (token) {
+          await loadCurrentUser(token);
+        } else if (!cachedToken) {
+          setUser(null);
+          setAccessToken(null);
+          setIsLoading(false);
+        }
+      } catch (e) {
+        console.warn('initAuth background check:', e);
+      } finally {
         setIsLoading(false);
       }
     };
@@ -186,6 +251,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         isLoading,
         login,
         logout,
+        changePassword,
         refreshAccessToken,
         fetchWithAuth,
       }}

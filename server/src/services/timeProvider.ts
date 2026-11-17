@@ -2,8 +2,8 @@ import { Attendance, TimeEntry, ActivityLog, Screenshot } from '@prisma/client';
 import prisma from '../config/db';
 
 export interface ITimeTrackingProvider {
-  clockIn(userId: string, timestamp: Date): Promise<Attendance>;
-  clockOut(userId: string, timestamp: Date): Promise<Attendance>;
+  clockIn(userId: string, timestamp: Date, latitude?: number, longitude?: number, locationSource?: string): Promise<Attendance>;
+  clockOut(userId: string, timestamp: Date, latitude?: number, longitude?: number): Promise<Attendance>;
   logTimeEntry(
     userId: string,
     data: {
@@ -34,6 +34,7 @@ export interface ITimeTrackingProvider {
     data: {
       timeEntryId?: string;
       imageUrl: string;
+      appName?: string;
       isBlurred: boolean;
       timestamp: Date;
     }
@@ -66,7 +67,19 @@ export interface ITimeTrackingProvider {
 }
 
 export class LocalTimeTrackingProvider implements ITimeTrackingProvider {
-  async clockIn(userId: string, timestamp: Date): Promise<Attendance> {
+  private calculateDistance(lat1: number, lon1: number, lat2: number, lon2: number): number {
+    const R = 6371; // Earth's radius in km
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a = 
+      Math.sin(dLat/2) * Math.sin(dLat/2) +
+      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * 
+      Math.sin(dLon/2) * Math.sin(dLon/2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    return R * c; // Distance in km
+  }
+
+  async clockIn(userId: string, timestamp: Date, latitude?: number, longitude?: number, locationSource?: string): Promise<Attendance> {
     const localDate = new Date(timestamp);
     localDate.setHours(0, 0, 0, 0);
 
@@ -82,6 +95,9 @@ export class LocalTimeTrackingProvider implements ITimeTrackingProvider {
       }
     }
 
+    // Remote job setup: clock-in itself is never flagged.
+    let locationFlagged = false;
+
     return await prisma.attendance.upsert({
       where: {
         userId_date: {
@@ -89,19 +105,53 @@ export class LocalTimeTrackingProvider implements ITimeTrackingProvider {
           date: localDate,
         },
       },
-      update: {}, // don't overwrite if they clock in again
+      update: {
+        clockOut: null,
+        clockInLatitude: latitude,
+        clockInLongitude: longitude,
+        locationSource: locationSource || 'ISP_IP',
+        locationFlagged: locationFlagged,
+      },
       create: {
         userId,
         date: localDate,
         clockIn: timestamp,
         status,
+        clockInLatitude: latitude,
+        clockInLongitude: longitude,
+        locationSource: locationSource || 'ISP_IP',
+        locationFlagged: locationFlagged,
       },
     });
   }
 
-  async clockOut(userId: string, timestamp: Date): Promise<Attendance> {
+  async clockOut(userId: string, timestamp: Date, latitude?: number, longitude?: number): Promise<Attendance> {
     const localDate = new Date(timestamp);
     localDate.setHours(0, 0, 0, 0);
+
+    // Fetch existing attendance to check distance from clock-in or office
+    const attendance = await prisma.attendance.findUnique({
+      where: { userId_date: { userId, date: localDate } }
+    });
+
+    let locationFlagged = false;
+    if (latitude !== undefined && longitude !== undefined && attendance?.clockInLatitude && attendance?.clockInLongitude) {
+      const distFromClockIn = this.calculateDistance(latitude, longitude, attendance.clockInLatitude, attendance.clockInLongitude);
+      if (distFromClockIn > 0.02) { // 20 meters threshold (0.02 km)
+        locationFlagged = true;
+      }
+    }
+
+    // Close any active open time entries upon clock out
+    await prisma.timeEntry.updateMany({
+      where: {
+        userId,
+        endTime: null,
+      },
+      data: {
+        endTime: timestamp,
+      },
+    });
 
     return await prisma.attendance.update({
       where: {
@@ -112,6 +162,9 @@ export class LocalTimeTrackingProvider implements ITimeTrackingProvider {
       },
       data: {
         clockOut: timestamp,
+        clockOutLatitude: latitude,
+        clockOutLongitude: longitude,
+        locationFlagged: locationFlagged,
       },
     });
   }
@@ -131,13 +184,24 @@ export class LocalTimeTrackingProvider implements ITimeTrackingProvider {
   ): Promise<TimeEntry> {
     // If there is an active running timer entry without endTime, close it first
     if (!data.endTime && !data.isManual) {
+      const user = await prisma.user.findUnique({ where: { id: userId } });
+      const now = new Date();
+      let closeTime = now;
+
+      // If user was offline/closed before now, cap the entry to when they actually stopped working
+      if (user?.desktopStatus === 'OFFLINE' && user?.desktopClosedAt) {
+        closeTime = user.desktopClosedAt;
+      } else if (user?.lastDesktopPing && (now.getTime() - user.lastDesktopPing.getTime()) > 5 * 60 * 1000) {
+        closeTime = user.lastDesktopPing;
+      }
+
       await prisma.timeEntry.updateMany({
         where: {
           userId,
           endTime: null,
         },
         data: {
-          endTime: new Date(),
+          endTime: closeTime,
         },
       });
     }
@@ -190,6 +254,7 @@ export class LocalTimeTrackingProvider implements ITimeTrackingProvider {
     data: {
       timeEntryId?: string;
       imageUrl: string;
+      appName?: string;
       isBlurred: boolean;
       timestamp: Date;
     }
@@ -199,6 +264,7 @@ export class LocalTimeTrackingProvider implements ITimeTrackingProvider {
         userId,
         timeEntryId: data.timeEntryId || null,
         imageUrl: data.imageUrl,
+        appName: data.appName || null,
         isBlurred: data.isBlurred,
         timestamp: data.timestamp,
       },

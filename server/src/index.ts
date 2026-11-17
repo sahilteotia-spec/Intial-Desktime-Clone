@@ -10,6 +10,7 @@ import dotenv from 'dotenv';
 // Config & Middleware
 import { errorHandler } from './middleware/errorHandler';
 import { apiRateLimiter } from './middleware/rateLimiter';
+import { authenticateImageAccess } from './middleware/auth';
 
 // Routes
 import authRoutes from './routes/auth.routes';
@@ -28,7 +29,7 @@ const server = http.createServer(app);
 // Socket.io Setup
 const io = new Server(server, {
   cors: {
-    origin: process.env.CLIENT_URL || 'http://localhost:5173',
+    origin: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
     credentials: true,
   },
@@ -40,10 +41,11 @@ initSocketHandler(io);
 // Global Middleware
 app.use(helmet({
   crossOriginResourcePolicy: false, // allow loading uploaded images on frontend
+  contentSecurityPolicy: false,
 }));
 
 app.use(cors({
-  origin: process.env.CLIENT_URL || 'http://localhost:5173',
+  origin: true,
   credentials: true,
 }));
 
@@ -51,8 +53,12 @@ app.use(cookieParser());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Serve static uploaded screenshots/avatars
-app.use('/uploads', express.static(path.join(__dirname, '../public/uploads')));
+// Static uploads: Avatars are public, Screenshots require authentication
+app.use('/uploads/avatars', express.static(path.join(__dirname, '../public/uploads/avatars')));
+
+// SECURED SCREENSHOTS: Verify authentication and permissions before serving image files
+app.use('/uploads/screenshots', authenticateImageAccess);
+app.use('/uploads/screenshots', express.static(path.join(__dirname, '../public/uploads/screenshots')));
 
 // Rate Limiting on standard API endpoints
 app.use('/api/', apiRateLimiter);
@@ -68,11 +74,22 @@ app.get('/health', (req, res) => {
   res.status(200).json({ status: 'OK', timestamp: new Date() });
 });
 
+// Serve frontend dashboard build
+const clientDistPath = path.join(__dirname, '../../client/dist');
+app.use(express.static(clientDistPath));
+
+app.get('*', (req, res, next) => {
+  if (req.path.startsWith('/api') || req.path.startsWith('/uploads') || req.path.startsWith('/health') || req.path.startsWith('/socket.io')) {
+    return next();
+  }
+  res.sendFile(path.join(clientDistPath, 'index.html'));
+});
+
 // Error handling middleware
 app.use(errorHandler);
 
 const PORT = process.env.PORT || 5000;
 
 server.listen(PORT, () => {
-  console.log(`Server running in ${process.env.NODE_ENV} mode on port ${PORT}`);
+  console.log(`Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
 });

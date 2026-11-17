@@ -3,6 +3,7 @@ import { Outlet, Navigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { Sidebar } from './Sidebar';
 import { Navbar } from './Navbar';
+import { FirstLoginPasswordModal } from '../FirstLoginPasswordModal';
 
 export const Layout: React.FC = () => {
   const { user, isLoading } = useAuth();
@@ -33,6 +34,8 @@ export const Layout: React.FC = () => {
           <Outlet />
         </main>
       </div>
+
+      <FirstLoginPasswordModal />
     </div>
   );
 };

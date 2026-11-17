@@ -1,6 +1,7 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { SocketProvider } from './context/SocketContext';
+import { TimerProvider } from './context/TimerContext';
 import { Layout } from './components/layout/Layout';
 import { Login } from './pages/Login';
 import { Register } from './pages/Register';
@@ -17,31 +18,33 @@ function App() {
   return (
     <AuthProvider>
       <SocketProvider>
-        <Router>
-          <Toaster position="top-right" toastOptions={{ duration: 4000 }} />
-          <Routes>
-            {/* Public Routes */}
-            <Route path="/login" element={<Login />} />
-            <Route path="/register" element={<Register />} />
-            
-            {/* Protected Routes Wrapper */}
-            <Route element={<Layout />}>
-              <Route path="/" element={<Navigate to="/dashboard" replace />} />
-              <Route path="/dashboard" element={<Dashboard />} />
-              <Route path="/reports" element={<Reports />} />
+        <TimerProvider>
+          <Router>
+            <Toaster position="top-right" toastOptions={{ duration: 3000 }} />
+            <Routes>
+              {/* Public Routes */}
+              <Route path="/login" element={<Login />} />
+              <Route path="/register" element={<Register />} />
               
-              {/* Admin Only Routes */}
-              <Route path="/employees" element={<Employees />} />
-              <Route path="/teams" element={<Teams />} />
-              <Route path="/projects" element={<Projects />} />
-              <Route path="/audit-logs" element={<AuditLogs />} />
-              <Route path="/settings" element={<Settings />} />
-            </Route>
-            
-            {/* Fallback */}
-            <Route path="*" element={<Navigate to="/dashboard" replace />} />
-          </Routes>
-        </Router>
+              {/* Protected Routes Wrapper */}
+              <Route element={<Layout />}>
+                <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                <Route path="/dashboard" element={<Dashboard />} />
+                <Route path="/reports" element={<Reports />} />
+                
+                {/* Admin Only Routes */}
+                <Route path="/employees" element={<Employees />} />
+                <Route path="/teams" element={<Teams />} />
+                <Route path="/projects" element={<Projects />} />
+                <Route path="/audit-logs" element={<AuditLogs />} />
+                <Route path="/settings" element={<Settings />} />
+              </Route>
+              
+              {/* Fallback */}
+              <Route path="*" element={<Navigate to="/dashboard" replace />} />
+            </Routes>
+          </Router>
+        </TimerProvider>
       </SocketProvider>
     </AuthProvider>
   );
