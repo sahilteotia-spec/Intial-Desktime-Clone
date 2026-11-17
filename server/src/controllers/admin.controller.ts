@@ -65,17 +65,77 @@ interface ComplianceResult {
   detail: string;
 }
 
+function getZonedTimeDetails(date: Date, timeZone: string = 'Asia/Kolkata') {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    const parts = formatter.formatToParts(date);
+    const getPart = (type: string) => parts.find((p) => p.type === type)?.value || '0';
+    const hour = parseInt(getPart('hour'), 10);
+    const minute = parseInt(getPart('minute'), 10);
+    const year = getPart('year');
+    const month = getPart('month');
+    const day = getPart('day');
+    const decimalHours = hour + minute / 60;
+    const dateKey = `${year}-${month}-${day}`;
+
+    const dtfDay = new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' });
+    const dayName = dtfDay.format(date);
+    const isWeekend = dayName === 'Sat' || dayName === 'Sun';
+
+    const formattedTime = date.toLocaleTimeString('en-US', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+
+    return { hour, minute, decimalHours, dateKey, isWeekend, formattedTime };
+  } catch (e) {
+    return {
+      hour: date.getUTCHours(),
+      minute: date.getUTCMinutes(),
+      decimalHours: date.getUTCHours() + date.getUTCMinutes() / 60,
+      dateKey: date.toISOString().split('T')[0],
+      isWeekend: false,
+      formattedTime: date.toLocaleTimeString(),
+    };
+  }
+}
+
 function calculateAppCompliance(user: any, settings: any, live?: any, crashData?: any): ComplianceResult {
   const now = new Date();
   const lastPing = user.lastDesktopPing ? new Date(user.lastDesktopPing) : null;
+  const tz = settings?.timezone || 'Asia/Kolkata';
+  const nowZoned = getZonedTimeDetails(now, tz);
+  const pingZoned = lastPing ? getZonedTimeDetails(lastPing, tz) : null;
 
   if (crashData) {
-    const crashTime = crashData.timestamp ? new Date(crashData.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'recently';
+    const crashTime = crashData.timestamp
+      ? new Date(crashData.timestamp).toLocaleTimeString('en-US', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: true })
+      : 'recently';
     return {
       code: 'APP_CRASHED',
       label: `⚠️ App Crash at ${crashTime}`,
       severity: 'danger',
       detail: `App encountered an error: ${crashData.reason || 'Unexpected crash'}`,
+    };
+  }
+
+  // Strict Weekend Pause: Completely Off-Duty on Saturdays & Sundays
+  if (nowZoned.isWeekend) {
+    return {
+      code: 'OFF_DUTY',
+      label: 'Weekend (Office Closed)',
+      severity: 'neutral',
+      detail: 'Tracking is completely stopped on Saturdays & Sundays',
     };
   }
 
@@ -133,7 +193,7 @@ function calculateAppCompliance(user: any, settings: any, live?: any, crashData?
   }
 
   const diffMinutes = Math.floor((now.getTime() - lastPing.getTime()) / (1000 * 60));
-  const isToday = lastPing.toDateString() === now.toDateString();
+  const isToday = pingZoned ? (nowZoned.dateKey === pingZoned.dateKey) : false;
 
   // If live heartbeat is streaming and client has not disconnected
   const isCurrentlyOnline = live && live.status !== 'OFFLINE' && user.desktopStatus !== 'OFFLINE' && diffMinutes < 1;
@@ -147,12 +207,12 @@ function calculateAppCompliance(user: any, settings: any, live?: any, crashData?
     };
   }
 
-  // Work hours check (default 09:00 - 20:00)
-  const currentHours = now.getHours() + now.getMinutes() / 60;
+  // Work hours check (default 09:00 - 20:00) using target timezone
+  const currentHours = nowZoned.decimalHours;
   const [startH, startM] = (settings?.workStartHour || '09:00').split(':').map(Number);
   const [endH, endM] = (settings?.workEndHour || '20:00').split(':').map(Number);
-  const workStart = startH + startM / 60;
-  const workEnd = endH + endM / 60;
+  const workStart = startH + (startM || 0) / 60;
+  const workEnd = endH + (endM || 0) / 60;
   const isWorkHours = workStart <= workEnd
     ? (currentHours >= workStart && currentHours <= workEnd)
     : (currentHours >= workStart || currentHours <= workEnd);
@@ -161,7 +221,7 @@ function calculateAppCompliance(user: any, settings: any, live?: any, crashData?
     if (isWorkHours) {
       return {
         code: 'APP_TERMINATED',
-        label: `🚨 Force Killed at ${lastPing.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+        label: `🚨 Force Killed at ${pingZoned?.formattedTime || 'recently'}`,
         severity: 'danger',
         detail: `App was terminated during working hours (offline for ${diffMinutes}m)`,
       };
@@ -170,7 +230,7 @@ function calculateAppCompliance(user: any, settings: any, live?: any, crashData?
         code: 'OFF_DUTY',
         label: 'Shift Ended / Off-Duty',
         severity: 'neutral',
-        detail: `Shift completed at ${lastPing.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+        detail: `Shift completed at ${pingZoned?.formattedTime || 'recently'}`,
       };
     }
   } else {
@@ -179,7 +239,7 @@ function calculateAppCompliance(user: any, settings: any, live?: any, crashData?
       code: 'APP_MISSING',
       label: diffDays <= 1 ? 'Not Connected Today' : `Missing (${diffDays}d offline)`,
       severity: 'danger',
-      detail: `Last active ${lastPing.toLocaleDateString()} - Possible uninstall or disabled from startup`,
+      detail: `Last active ${pingZoned?.dateKey || lastPing.toLocaleDateString()} - Possible uninstall or disabled from startup`,
     };
   }
 }

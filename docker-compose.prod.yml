@@ -38,6 +38,7 @@ services:
       NODE_ENV: production
       CLIENT_URL: ${CLIENT_URL:-https://steadyrabbit.duckdns.org}
       ADMIN_ALERT_EMAIL: ${ADMIN_ALERT_EMAIL:-sahilteotia935@gmail.com}
+      TZ: Asia/Kolkata
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
     depends_on:
