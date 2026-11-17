@@ -185,10 +185,17 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         const todayDate = new Date().toDateString();
 
         if (savedDate === todayDate) {
-          // If the app was closed/crashed, timeGap > 45s means it was shut down, not working
           const timeGap = Math.floor((Date.now() - new Date(parsed.savedAt).getTime()) / 1000);
           const isQuickRefresh = timeGap < 45;
-          const restoredClockIn = parsed.isClockedIn && isQuickRefresh;
+          const isDesktopApp = typeof window !== 'undefined' && !!(window as any).electronAPI;
+          const day = new Date().getDay();
+          const isWeekend = day === 0 || day === 6;
+          const wasManuallyPaused = localStorage.getItem(`desktime_user_paused_${user?.id}`) === todayDate;
+
+          // In desktop app on weekdays, auto-attendance resumes immediately at 0ms
+          const restoredClockIn = isDesktopApp
+            ? (!isWeekend && !wasManuallyPaused)
+            : (parsed.isClockedIn && isQuickRefresh);
 
           setIsClockedIn(restoredClockIn);
           setWorkSeconds(parsed.workSeconds);
@@ -196,7 +203,7 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           setCurrentProject(parsed.currentProject);
           setCurrentTask(parsed.currentTask);
           setActiveEntryId(parsed.activeEntryId);
-          console.log("⏱️ Timer state successfully restored from local storage.");
+          console.log("⏱️ Timer state successfully restored from local storage (restoredClockIn =", restoredClockIn, ").");
         } else {
           // Brand new calendar day: synchronous 0ms immediate reset!
           console.log(`⏱️ Previous day state detected (${savedDate} vs ${todayDate}). Initializing counters to 00:00:00.`);
