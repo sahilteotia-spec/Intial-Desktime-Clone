@@ -860,7 +860,7 @@ ipcMain.on('session:sync', async (event, data) => {
   }
 
   // Track if this change was triggered manually by the user
-  if (data.isManualAction !== undefined) {
+  if (data.isManualAction === true) {
     setUserManuallyPaused(!isClockedIn);
     console.log(`👤 [Steady Rabbit] User manual action updated. userManuallyPaused = ${userManuallyPaused}`);
   }
@@ -979,6 +979,13 @@ app.whenReady().then(async () => {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+
+  app.on('browser-window-focus', async () => {
+    if (!isWeekend() && token && userRole !== 'ADMIN' && !userManuallyPaused && !isOnBreak && !isClockedIn) {
+      console.log('👀 [Steady Rabbit] App focused. Auto-resuming attendance...');
+      triggerAutoClockIn();
+    }
   });
 });
 

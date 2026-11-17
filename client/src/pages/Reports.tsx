@@ -58,12 +58,15 @@ interface DailyAttendanceRow {
   clockOutTime: string;
   coreTimeSec: number;
   coreProductiveSec: number;
+  coreUnproductiveSec?: number;
   coreIdleSec: number;
   passiveTimeSec: number;
   passiveProductiveSec: number;
+  passiveUnproductiveSec?: number;
   passiveIdleSec: number;
   totalTimeSec: number;
   totalProductiveSec: number;
+  totalUnproductiveSec?: number;
   totalIdleSec: number;
   productivityScore: number;
 }
@@ -85,26 +88,18 @@ export const Reports: React.FC = () => {
   const { user, fetchWithAuth } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
 
-  const getStartOfWeek = () => {
-    const d = new Date();
-    const day = d.getDay();
-    const diff = d.getDate() - day + (day === 0 ? -6 : 1);
-    return new Date(d.setDate(diff)).toISOString().split('T')[0];
-  };
-
   const getToday = () => {
     return new Date().toISOString().split('T')[0];
   };
 
-  // Filter States
-  const [startDate, setStartDate] = useState(getStartOfWeek());
+  // Filter States: Always default start and end date to TODAY only
+  const [startDate, setStartDate] = useState(getToday());
   const [endDate, setEndDate] = useState(getToday());
   const [selectedTeamId, setSelectedTeamId] = useState('');
   const [selectedUserId, setSelectedUserId] = useState(isAdmin ? '' : user?.id || '');
 
-  // Tab & View States
+  // Tab State
   const [activeStream, setActiveStream] = useState<'ALL' | 'CORE' | 'PASSIVE'>('ALL');
-  const [viewMode, setViewMode] = useState<'DAILY' | 'SUMMARY'>('DAILY');
 
   // Dropdown Lists
   const [teams, setTeams] = useState<Team[]>([]);
@@ -353,7 +348,7 @@ export const Reports: React.FC = () => {
               }`}
             >
               <Sun className="w-3.5 h-3.5 text-blue-500" />
-              <span>Core Shift (09:00 - 20:00)</span>
+              <span>Core Shift</span>
             </button>
 
             <button
@@ -365,77 +360,44 @@ export const Reports: React.FC = () => {
               }`}
             >
               <Moon className="w-3.5 h-3.5 text-purple-500" />
-              <span>Passive Time (Overtime)</span>
+              <span>Passive Time</span>
             </button>
           </div>
 
-          {/* Right Controls: View Mode & Export */}
-          <div className="flex flex-wrap items-center gap-3">
-            {/* View Mode Toggle */}
-            <div className="flex items-center gap-1 p-1 bg-gray-200/60 dark:bg-zinc-800/80 rounded-2xl">
-              <button
-                onClick={() => setViewMode('DAILY')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                  viewMode === 'DAILY'
-                    ? 'bg-white dark:bg-zinc-900 text-gray-900 dark:text-white shadow-sm'
-                    : 'text-gray-600 dark:text-zinc-400'
-                }`}
-                title="View date-by-date itemized ledger"
-              >
-                <CalendarDays className="w-3.5 h-3.5 text-desktime-green" />
-                <span>Daily Ledger</span>
-              </button>
-
-              <button
-                onClick={() => setViewMode('SUMMARY')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                  viewMode === 'SUMMARY'
-                    ? 'bg-white dark:bg-zinc-900 text-gray-900 dark:text-white shadow-sm'
-                    : 'text-gray-600 dark:text-zinc-400'
-                }`}
-                title="View overall summary per employee"
-              >
-                <UserCheck className="w-3.5 h-3.5 text-blue-500" />
-                <span>Summary Rollup</span>
-              </button>
-            </div>
-
-            {/* Downloads */}
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => downloadReport('csv')}
-                className="flex items-center gap-1 py-2 px-3 rounded-xl border border-gray-200 dark:border-zinc-800 hover:bg-gray-100 dark:hover:bg-zinc-800 text-xs font-bold text-gray-600 dark:text-zinc-300 transition-all cursor-pointer"
-                title="Export Daily Attendance CSV"
-              >
-                <Download className="w-3.5 h-3.5" /> CSV
-              </button>
-              <button
-                onClick={() => downloadReport('xlsx')}
-                className="flex items-center gap-1.5 py-2 px-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-xs font-bold text-emerald-700 dark:text-emerald-300 transition-all cursor-pointer"
-                title="Export Payroll Attendance Excel (Daily + Summary)"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" /> Excel Payroll
-              </button>
-              <button
-                onClick={() => downloadReport('pdf')}
-                className="flex items-center gap-1 py-2 px-3 rounded-xl border border-gray-200 dark:border-zinc-800 hover:bg-gray-100 dark:hover:bg-zinc-800 text-xs font-bold text-gray-600 dark:text-zinc-300 transition-all cursor-pointer"
-                title="Export PDF Report"
-              >
-                <FileText className="w-3.5 h-3.5 text-rose-500" /> PDF
-              </button>
-            </div>
+          {/* Right Controls: Export Buttons */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => downloadReport('csv')}
+              className="flex items-center gap-1.5 py-2 px-3.5 rounded-xl border border-gray-200 dark:border-zinc-800 hover:bg-gray-100 dark:hover:bg-zinc-800 text-xs font-bold text-gray-700 dark:text-zinc-300 transition-all cursor-pointer"
+              title="Export Daily Attendance CSV"
+            >
+              <Download className="w-3.5 h-3.5" /> CSV
+            </button>
+            <button
+              onClick={() => downloadReport('xlsx')}
+              className="flex items-center gap-1.5 py-2 px-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-xs font-bold text-emerald-700 dark:text-emerald-300 transition-all cursor-pointer"
+              title="Export Attendance Excel Ledger"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" /> Excel
+            </button>
+            <button
+              onClick={() => downloadReport('pdf')}
+              className="flex items-center gap-1.5 py-2 px-3.5 rounded-xl border border-gray-200 dark:border-zinc-800 hover:bg-gray-100 dark:hover:bg-zinc-800 text-xs font-bold text-gray-700 dark:text-zinc-300 transition-all cursor-pointer"
+              title="Export PDF Report"
+            >
+              <FileText className="w-3.5 h-3.5 text-rose-500" /> PDF
+            </button>
           </div>
         </div>
 
-        {/* Content Table */}
+        {/* Content Table: Daily Attendance Ledger */}
         <div className="overflow-x-auto">
           {isLoading ? (
             <div className="flex flex-col items-center justify-center py-20 text-gray-500 gap-2">
               <RefreshCw className="w-8 h-8 animate-spin text-desktime-green" />
               <p className="font-medium text-sm">Querying attendance data...</p>
             </div>
-          ) : viewMode === 'DAILY' ? (
-            /* DAILY ATTENDANCE LEDGER (Row per Date per Employee) */
+          ) : (
             <table className="w-full text-sm text-left text-gray-500 dark:text-zinc-400">
               <thead className="text-xs text-gray-400 uppercase bg-gray-50/50 dark:bg-zinc-900/50">
                 <tr>
@@ -445,211 +407,109 @@ export const Reports: React.FC = () => {
                   <th scope="col" className="px-4 py-4">Status</th>
                   <th scope="col" className="px-4 py-4">Clock In</th>
                   <th scope="col" className="px-4 py-4">Clock Out</th>
-                  {activeStream !== 'PASSIVE' && (
-                    <>
-                      <th scope="col" className="px-4 py-4 text-blue-600 dark:text-blue-400">Core Hours</th>
-                      <th scope="col" className="px-4 py-4 text-blue-600 dark:text-blue-400">Core Prod</th>
-                    </>
-                  )}
-                  {activeStream !== 'CORE' && (
-                    <>
-                      <th scope="col" className="px-4 py-4 text-purple-600 dark:text-purple-400">Passive / OT</th>
-                      <th scope="col" className="px-4 py-4 text-purple-600 dark:text-purple-400">Passive Prod</th>
-                    </>
-                  )}
-                  <th scope="col" className="px-4 py-4 font-bold text-emerald-600 dark:text-emerald-400">Net Payable</th>
-                  <th scope="col" className="px-4 py-4">Total Idle</th>
+                  <th scope="col" className="px-4 py-4 font-bold text-gray-900 dark:text-zinc-100">
+                    {activeStream === 'CORE' ? 'Core Hours' : activeStream === 'PASSIVE' ? 'Passive Time' : 'Total Tracked'}
+                  </th>
+                  <th scope="col" className="px-4 py-4 font-bold text-emerald-600 dark:text-emerald-400">
+                    Productive Time
+                  </th>
+                  <th scope="col" className="px-4 py-4 font-bold text-rose-600 dark:text-rose-400">
+                    Unproductive Time
+                  </th>
+                  <th scope="col" className="px-4 py-4 font-bold text-amber-600 dark:text-amber-500">
+                    Idle / Break Time
+                  </th>
                   <th scope="col" className="px-4 py-4 text-center">Score</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
-                {dailyData.map((row, idx) => (
-                  <tr key={`${row.userId}-${row.date}-${idx}`} className="hover:bg-gray-50 dark:hover:bg-zinc-800/20 transition-colors">
-                    <td className="px-5 py-3.5 font-mono font-medium text-gray-900 dark:text-zinc-100 whitespace-nowrap">
-                      {row.formattedDate}
-                    </td>
-                    <td className="px-4 py-3.5 text-xs font-semibold text-gray-500">
-                      {row.dayOfWeek}
-                    </td>
-                    <td className="px-5 py-3.5 font-semibold text-gray-900 dark:text-zinc-100">
-                      {row.employeeName}
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <span className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                        row.status === 'Present'
-                          ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/30 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/40'
-                          : row.status === 'Weekend'
-                          ? 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-zinc-400'
-                          : 'bg-rose-50 text-rose-600 dark:bg-rose-950/30 dark:text-rose-400 border border-rose-200 dark:border-rose-900/40'
-                      }`}>
-                        {row.status}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3.5 font-mono text-xs text-gray-700 dark:text-zinc-300">
-                      {row.clockInTime}
-                    </td>
-                    <td className="px-4 py-3.5 font-mono text-xs text-gray-700 dark:text-zinc-300">
-                      {row.clockOutTime}
-                    </td>
-                    {activeStream !== 'PASSIVE' && (
-                      <>
-                        <td className="px-4 py-3.5 font-mono text-blue-600 dark:text-blue-400">
-                          {formatDuration(row.coreTimeSec)}
-                        </td>
-                        <td className="px-4 py-3.5 font-mono text-blue-600 dark:text-blue-400">
-                          {formatDuration(row.coreProductiveSec)}
-                        </td>
-                      </>
-                    )}
-                    {activeStream !== 'CORE' && (
-                      <>
-                        <td className="px-4 py-3.5 font-mono text-purple-600 dark:text-purple-400">
-                          {formatDuration(row.passiveTimeSec)}
-                        </td>
-                        <td className="px-4 py-3.5 font-mono text-purple-600 dark:text-purple-400">
-                          {formatDuration(row.passiveProductiveSec)}
-                        </td>
-                      </>
-                    )}
-                    <td className="px-4 py-3.5 font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                      {formatDuration(
-                        activeStream === 'CORE'
-                          ? row.coreProductiveSec
-                          : activeStream === 'PASSIVE'
-                          ? row.passiveProductiveSec
-                          : row.totalProductiveSec
-                      )}
-                    </td>
-                    <td className="px-4 py-3.5 font-mono text-amber-600 dark:text-amber-500">
-                      {formatDuration(
-                        activeStream === 'CORE'
-                          ? row.coreIdleSec
-                          : activeStream === 'PASSIVE'
-                          ? row.passiveIdleSec
-                          : row.totalIdleSec
-                      )}
-                    </td>
-                    <td className="px-4 py-3.5 text-center">
-                      <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-bold ${
-                        row.productivityScore >= 70
-                          ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400'
-                          : row.productivityScore >= 40
-                          ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/20 dark:text-amber-400'
-                          : 'bg-rose-50 text-rose-600 dark:bg-rose-950/20 dark:text-rose-400'
-                      }`}>
-                        {row.productivityScore}%
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-                {dailyData.length === 0 && (
-                  <tr>
-                    <td colSpan={12} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
-                      No daily records found for selected dates.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          ) : (
-            /* EMPLOYEE SUMMARY ROLLUP */
-            <table className="w-full text-sm text-left text-gray-500 dark:text-zinc-400">
-              <thead className="text-xs text-gray-400 uppercase bg-gray-50/50 dark:bg-zinc-900/50">
-                <tr>
-                  <th scope="col" className="px-6 py-4">Employee</th>
-                  <th scope="col" className="px-6 py-4">Team</th>
-                  <th scope="col" className="px-6 py-4">
-                    {activeStream === 'CORE' ? 'Core Total' : activeStream === 'PASSIVE' ? 'Passive / OT Total' : 'Total Tracked'}
-                  </th>
-                  {activeStream === 'ALL' && (
-                    <>
-                      <th scope="col" className="px-6 py-4 text-blue-600 dark:text-blue-400">Core Shift</th>
-                      <th scope="col" className="px-6 py-4 text-purple-600 dark:text-purple-400">Passive / OT</th>
-                    </>
-                  )}
-                  <th scope="col" className="px-6 py-4 text-emerald-600 dark:text-emerald-400 font-bold">
-                    Payable Hours (Productive)
-                  </th>
-                  <th scope="col" className="px-6 py-4 text-amber-600 dark:text-amber-500">Idle Time</th>
-                  <th scope="col" className="px-6 py-4 text-center">Productivity</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
-                {reportData.map((row) => {
+                {dailyData.map((row, idx) => {
                   const displayTotal =
                     activeStream === 'CORE'
-                      ? row.coreMetrics?.totalTimeSec ?? (row.coreTimeSec || 0)
+                      ? row.coreTimeSec
                       : activeStream === 'PASSIVE'
-                      ? row.passiveMetrics?.totalTimeSec ?? (row.passiveTimeSec || 0)
+                      ? row.passiveTimeSec
                       : row.totalTimeSec;
 
                   const displayProd =
                     activeStream === 'CORE'
-                      ? row.coreMetrics?.productiveTimeSec ?? 0
+                      ? row.coreProductiveSec
                       : activeStream === 'PASSIVE'
-                      ? row.passiveMetrics?.productiveTimeSec ?? 0
-                      : row.productiveTimeSec;
+                      ? row.passiveProductiveSec
+                      : row.totalProductiveSec;
+
+                  const displayUnprod =
+                    activeStream === 'CORE'
+                      ? (row.coreUnproductiveSec || 0)
+                      : activeStream === 'PASSIVE'
+                      ? (row.passiveUnproductiveSec || 0)
+                      : (row.totalUnproductiveSec || 0);
 
                   const displayIdle =
                     activeStream === 'CORE'
-                      ? row.coreMetrics?.idleTimeSec ?? 0
+                      ? row.coreIdleSec
                       : activeStream === 'PASSIVE'
-                      ? row.passiveMetrics?.idleTimeSec ?? 0
-                      : row.idleTimeSec;
-
-                  const displayScore =
-                    activeStream === 'CORE'
-                      ? row.coreMetrics?.productivityScore ?? 0
-                      : activeStream === 'PASSIVE'
-                      ? row.passiveMetrics?.productivityScore ?? 0
-                      : row.productivityScore;
+                      ? row.passiveIdleSec
+                      : row.totalIdleSec;
 
                   return (
-                    <tr key={row.userId} className="hover:bg-gray-50 dark:hover:bg-zinc-800/20 transition-colors">
-                      <td className="px-6 py-4 font-semibold text-gray-900 dark:text-zinc-100 flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-desktime-green text-white flex items-center justify-center font-bold text-xs uppercase flex-shrink-0">
-                          {row.employeeName[0]}
-                        </div>
-                        <span className="truncate">{row.employeeName}</span>
+                    <tr key={`${row.userId}-${row.date}-${idx}`} className="hover:bg-gray-50 dark:hover:bg-zinc-800/20 transition-colors">
+                      <td className="px-5 py-3.5 font-mono font-medium text-gray-900 dark:text-zinc-100 whitespace-nowrap">
+                        {row.formattedDate}
                       </td>
-                      <td className="px-6 py-4 text-gray-600 dark:text-zinc-400">{row.teamName}</td>
-                      <td className="px-6 py-4 font-mono font-medium text-gray-800 dark:text-zinc-200">
+                      <td className="px-4 py-3.5 text-xs font-semibold text-gray-500">
+                        {row.dayOfWeek}
+                      </td>
+                      <td className="px-5 py-3.5 font-semibold text-gray-900 dark:text-zinc-100">
+                        {row.employeeName}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <span className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                          row.status === 'Present'
+                            ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/30 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/40'
+                            : row.status === 'Weekend'
+                            ? 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-zinc-400'
+                            : 'bg-rose-50 text-rose-600 dark:bg-rose-950/30 dark:text-rose-400 border border-rose-200 dark:border-rose-900/40'
+                        }`}>
+                          {row.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5 font-mono text-xs text-gray-700 dark:text-zinc-300">
+                        {row.clockInTime}
+                      </td>
+                      <td className="px-4 py-3.5 font-mono text-xs text-gray-700 dark:text-zinc-300">
+                        {row.clockOutTime}
+                      </td>
+                      <td className="px-4 py-3.5 font-mono font-bold text-gray-900 dark:text-zinc-100">
                         {formatDuration(displayTotal)}
                       </td>
-                      {activeStream === 'ALL' && (
-                        <>
-                          <td className="px-6 py-4 font-mono text-blue-600 dark:text-blue-400 font-medium">
-                            {formatDuration(row.coreTimeSec || 0)}
-                          </td>
-                          <td className="px-6 py-4 font-mono text-purple-600 dark:text-purple-400 font-medium">
-                            {formatDuration(row.passiveTimeSec || 0)}
-                          </td>
-                        </>
-                      )}
-                      <td className="px-6 py-4 font-mono font-bold text-emerald-600 dark:text-emerald-500">
+                      <td className="px-4 py-3.5 font-mono font-bold text-emerald-600 dark:text-emerald-400">
                         {formatDuration(displayProd)}
                       </td>
-                      <td className="px-6 py-4 font-mono text-amber-600 dark:text-amber-500">
+                      <td className="px-4 py-3.5 font-mono font-bold text-rose-600 dark:text-rose-400">
+                        {formatDuration(displayUnprod)}
+                      </td>
+                      <td className="px-4 py-3.5 font-mono font-bold text-amber-600 dark:text-amber-500">
                         {formatDuration(displayIdle)}
                       </td>
-                      <td className="px-6 py-4 text-center">
-                        <span className={`inline-block px-3 py-1 rounded-full text-xs font-bold ${
-                          displayScore >= 70
+                      <td className="px-4 py-3.5 text-center">
+                        <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-bold ${
+                          row.productivityScore >= 70
                             ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400'
-                            : displayScore >= 40
+                            : row.productivityScore >= 40
                             ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/20 dark:text-amber-400'
                             : 'bg-rose-50 text-rose-600 dark:bg-rose-950/20 dark:text-rose-400'
                         }`}>
-                          {displayScore}%
+                          {row.productivityScore}%
                         </span>
                       </td>
                     </tr>
                   );
                 })}
-                {reportData.length === 0 && (
+                {dailyData.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
-                      No report logs found for selected filters and date ranges.
+                    <td colSpan={11} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
+                      No daily records found for selected dates.
                     </td>
                   </tr>
                 )}

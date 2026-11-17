@@ -40,12 +40,15 @@ export interface DailyAttendanceRow {
   clockOutTime: string;
   coreTimeSec: number;
   coreProductiveSec: number;
+  coreUnproductiveSec: number;
   coreIdleSec: number;
   passiveTimeSec: number;
   passiveProductiveSec: number;
+  passiveUnproductiveSec: number;
   passiveIdleSec: number;
   totalTimeSec: number;
   totalProductiveSec: number;
+  totalUnproductiveSec: number;
   totalIdleSec: number;
   productivityScore: number;
 }
@@ -416,13 +419,16 @@ export class ReportService {
 
         const coreActive = Math.max(0, coreTotalSec - coreIdleSec);
         coreProdSec = Math.min(coreActive, coreProdSec);
+        const coreUnprodSec = Math.max(0, coreActive - coreProdSec);
 
         const passiveActive = Math.max(0, passiveTotalSec - passiveIdleSec);
         passiveProdSec = Math.min(passiveActive, passiveProdSec);
+        const passiveUnprodSec = Math.max(0, passiveActive - passiveProdSec);
 
         const totalTimeSec = coreTotalSec + passiveTotalSec;
         const totalIdleSec = coreIdleSec + passiveIdleSec;
         const totalProductiveSec = coreProdSec + passiveProdSec;
+        const totalUnproductiveSec = coreUnprodSec + passiveUnprodSec;
         const score = totalTimeSec > 0 ? Math.round((totalProductiveSec / totalTimeSec) * 100) : 0;
 
         let status: 'Present' | 'Weekend' | 'Absent' = 'Absent';
@@ -445,12 +451,15 @@ export class ReportService {
           clockOutTime: att && att.clockOut ? formatTimeOnly(new Date(att.clockOut)) : (dayEntries.length > 0 && dayEntries[dayEntries.length - 1].endTime ? formatTimeOnly(new Date(dayEntries[dayEntries.length - 1].endTime!)) : '-'),
           coreTimeSec: coreTotalSec,
           coreProductiveSec: coreProdSec,
+          coreUnproductiveSec: coreUnprodSec,
           coreIdleSec,
           passiveTimeSec: passiveTotalSec,
           passiveProductiveSec: passiveProdSec,
+          passiveUnproductiveSec: passiveUnprodSec,
           passiveIdleSec,
           totalTimeSec,
           totalProductiveSec,
+          totalUnproductiveSec,
           totalIdleSec,
           productivityScore: score,
         });
