@@ -27,6 +27,7 @@ model User {
   lastDesktopPing    DateTime?
   desktopInstalled   Boolean   @default(false)
   desktopAppVersion  String?
+  screenshotsEnabled Boolean?  @default(true)
   desktopStatus      String?   @default("OFFLINE")
   desktopClosedAt    DateTime?
   roleId       String

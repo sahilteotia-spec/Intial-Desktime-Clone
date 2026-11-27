@@ -1,7 +1,7 @@
 /**
- * Steady Rabbit - Silent Watchdog Supervisor (Windows)
- * Automatically restarts Steady Rabbit if killed in Task Manager during work hours (09:00 - 20:00),
- * while respecting manual pauses and 30-minute private breaks.
+ * SR TRACK - Silent Watchdog Supervisor (Windows)
+ * Automatically and immediately relaunches SR TRACK if killed in Task Manager,
+ * while strictly respecting manual user pauses and 30-minute private breaks.
  */
 
 const { execSync, spawn } = require('child_process');
@@ -9,7 +9,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 
-// Single-instance lock: Bind a local port (e.g. 52943) to guarantee only one watchdog runs
+// Single-instance lock: Bind a local port (52943) to guarantee only one watchdog runs
 const LOCK_PORT = 52943;
 const lockServer = http.createServer();
 lockServer.on('error', (err) => {
@@ -23,6 +23,7 @@ lockServer.listen(LOCK_PORT, '127.0.0.1');
 // Locate userData config directory on Windows
 const appData = process.env.APPDATA || (process.platform === 'darwin' ? process.env.HOME + '/Library/Application Support' : '/var/local');
 const configPaths = [
+  path.join(appData, 'sr-track', 'steady_rabbit_config.json'),
   path.join(appData, 'steady_rabbit', 'steady_rabbit_config.json'),
   path.join(appData, 'Steady Rabbit', 'steady_rabbit_config.json'),
   path.join(__dirname, 'steady_rabbit_config.json'),
@@ -39,23 +40,21 @@ function readConfig() {
   return null;
 }
 
-// Check if currently within Shift Hours (09:00 - 20:00) on Weekdays
-function isShiftHours() {
-  const now = new Date();
-  const day = now.getDay();
-  if (day === 0 || day === 6) return false; // Completely stopped on Saturdays and Sundays
-  const currentHours = now.getHours() + now.getMinutes() / 60;
-  return currentHours >= 9 && currentHours <= 20;
+function isWeekend() {
+  const day = new Date().getDay();
+  return day === 0 || day === 6; // Saturday (6) & Sunday (0)
 }
 
 function isAppRunning() {
   try {
-    const stdout = execSync('tasklist /NH', { encoding: 'utf8', windowsHide: true });
-    const isPackagedRunning = stdout.includes('SR TRACK.exe') || stdout.includes('Steady Rabbit.exe');
-    const isDevRunning = stdout.includes('electron.exe');
-    return isPackagedRunning || isDevRunning;
+    const stdout = execSync('tasklist /FI "IMAGENAME eq SR TRACK.exe" /NH', { encoding: 'utf8', windowsHide: true });
+    return (
+      stdout.includes('SR TRACK.exe') ||
+      stdout.includes('Steady Rabbit.exe') ||
+      stdout.includes('electron.exe')
+    );
   } catch (err) {
-    return true; // Fail safe to avoid infinite restarts
+    return true; // Fail-safe
   }
 }
 
@@ -69,7 +68,7 @@ function showWindowsNotification(title, message) {
       $objNotifyIcon.BalloonTipTitle = "${title}";
       $objNotifyIcon.BalloonTipText = "${message}";
       $objNotifyIcon.Visible = $True;
-      $objNotifyIcon.ShowBalloonTip(7000);
+      $objNotifyIcon.ShowBalloonTip(5000);
     `;
     spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], {
       detached: true,
@@ -79,16 +78,23 @@ function showWindowsNotification(title, message) {
   } catch (e) {}
 }
 
-function launchApp() {
-  console.log(`[Watchdog ${new Date().toLocaleTimeString()}] Steady Rabbit was terminated during shift hours! Reviving process...`);
+let lastLaunchAttempt = 0;
 
-  // Check installed location in %LOCALAPPDATA%/Programs/steady-rabbit or relative dist
+function launchApp() {
+  const now = Date.now();
+  if (now - lastLaunchAttempt < 3000) return; // Prevent thrashing within 3s
+  lastLaunchAttempt = now;
+
+  console.log(`[Watchdog ${new Date().toLocaleTimeString()}] SR TRACK was terminated! Reviving process forcefully...`);
+
   const localAppData = process.env.LOCALAPPDATA || '';
   const possibleExePaths = [
+    path.join(localAppData, 'Programs', 'sr-track', 'SR TRACK.exe'),
     path.join(localAppData, 'Programs', 'steady-rabbit', 'Steady Rabbit.exe'),
-    path.join(localAppData, 'Programs', 'Steady Rabbit', 'Steady Rabbit.exe'),
-    path.join(__dirname, 'dist', 'win-unpacked', 'Steady Rabbit.exe'),
-    path.join(__dirname, '..', 'desktop', 'dist', 'win-unpacked', 'Steady Rabbit.exe'),
+    path.join(__dirname, 'dist', 'win-unpacked', 'SR TRACK.exe'),
+    path.join(__dirname, '..', 'desktop', 'dist', 'win-unpacked', 'SR TRACK.exe'),
+    path.join(__dirname, 'SR TRACK.exe'),
+    'C:\\Users\\Sahil\\AppData\\Local\\Programs\\sr-track\\SR TRACK.exe',
   ];
 
   let targetExe = possibleExePaths.find((p) => fs.existsSync(p));
@@ -103,15 +109,11 @@ function launchApp() {
       child.unref();
       console.log(`[Watchdog] Resurrected: ${targetExe}`);
       showWindowsNotification(
-        'Steady Rabbit Auto-Recovered',
-        'The tracking app was closed unexpectedly. The background supervisor has restarted tracking so your work hours aren\'t lost.'
+        'SR TRACK Auto-Recovered',
+        'The tracking app was closed unexpectedly. The background supervisor has restarted tracking so your work hours are not lost.'
       );
     } catch (e) {
       console.error('[Watchdog] Failed to spawn exe:', e.message);
-      showWindowsNotification(
-        'Steady Rabbit Offline',
-        'Could not restart the tracker automatically. Please open Steady Rabbit from your Start Menu to resume tracking.'
-      );
     }
   } else {
     // Development fallback
@@ -125,35 +127,26 @@ function launchApp() {
       });
       child.unref();
       console.log('[Watchdog] Resurrected via electron dev runner.');
-      showWindowsNotification(
-        'Steady Rabbit Auto-Recovered',
-        'The tracking app was closed unexpectedly. The background supervisor has restarted tracking.'
-      );
     } catch (e) {
       console.error('[Watchdog] Fallback dev launch failed:', e.message);
     }
   }
 }
 
-console.log('🛡️ [Watchdog] Steady Rabbit Process Watchdog daemon started.');
+console.log('🛡️ [Watchdog] SR TRACK Process Watchdog supervisor started.');
 
-// Heartbeat loop every 10 seconds
+// Rapid supervisor loop every 3 seconds
 setInterval(() => {
   try {
-    // 1. Shift hours check (09:00 - 20:00)
-    if (!isShiftHours()) {
+    // 1. Weekend pause (Sat & Sun completely stopped)
+    if (isWeekend()) {
       return;
     }
 
     const config = readConfig();
     const todayDate = new Date().toDateString();
 
-    // 2. If user is ADMIN, supervisor mode: do not force app
-    if (config?.role === 'ADMIN') {
-      return;
-    }
-
-    // 3. If user manually paused tracking today, respect their pause
+    // 2. If user manually paused tracking today via app UI/tray, respect their pause
     if (config?.userManuallyPausedDate === todayDate) {
       return;
     }
@@ -163,11 +156,11 @@ setInterval(() => {
       return;
     }
 
-    // 5. Check if process is running
+    // 5. If process was killed / closed, forcefully restart it immediately!
     if (!isAppRunning()) {
       launchApp();
     }
   } catch (err) {
     console.error('[Watchdog Error]', err.message);
   }
-}, 10000);
+}, 30000);

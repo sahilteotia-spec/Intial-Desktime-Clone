@@ -21,9 +21,13 @@ import reportRoutes from './routes/report.routes';
 // Socket Handler
 import { initSocketHandler } from './sockets/tracker.socket';
 
+// Database
+import prisma from './config/db';
+
 dotenv.config();
 
 const app = express();
+app.set('trust proxy', true);
 const server = http.createServer(app);
 
 // Socket.io Setup
@@ -93,3 +97,42 @@ const PORT = process.env.PORT || 5000;
 server.listen(PORT, () => {
   console.log(`Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
 });
+
+// Watchdog: Auto-close stale open TimeEntries when desktop ping stopped > 5 minutes ago
+setInterval(async () => {
+  try {
+    const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
+    const staleEntries = await prisma.timeEntry.findMany({
+      where: {
+        endTime: null,
+        user: {
+          OR: [
+            { lastDesktopPing: { lt: fiveMinutesAgo } },
+            { lastDesktopPing: null },
+          ],
+        },
+      },
+      include: {
+        user: { select: { lastDesktopPing: true, desktopStatus: true } },
+        activityLogs: { orderBy: { timestamp: 'desc' }, take: 1 },
+      },
+    });
+
+    for (const entry of staleEntries) {
+      let closeTime = entry.startTime;
+      if (entry.user.lastDesktopPing && entry.user.lastDesktopPing > closeTime) {
+        closeTime = entry.user.lastDesktopPing;
+      }
+      if (entry.activityLogs && entry.activityLogs.length > 0 && entry.activityLogs[0].timestamp > closeTime) {
+        closeTime = entry.activityLogs[0].timestamp;
+      }
+      await prisma.timeEntry.update({
+        where: { id: entry.id },
+        data: { endTime: closeTime },
+      });
+    }
+  } catch (err) {
+    console.error('Error auto-closing stale time entries:', err);
+  }
+}, 60 * 1000);
+

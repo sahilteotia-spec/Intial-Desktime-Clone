@@ -1,6 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import prisma from '../config/db';
+import redis from '../config/redis';
+import jwt from 'jsonwebtoken';
 import { AuthService } from '../services/auth.service';
 import { AppError } from '../middleware/errorHandler';
 import * as bcrypt from 'bcrypt';
@@ -67,10 +69,8 @@ export class AuthController {
         },
       });
 
-      // Set refresh token in HTTP-only cookie
-      const cookieExpiry = body.rememberMe 
-        ? 7 * 24 * 60 * 60 * 1000 // 7 days
-        : 24 * 60 * 60 * 1000;    // 1 day session cookie
+      // Set refresh token in HTTP-only cookie (30 days default)
+      const cookieExpiry = 30 * 24 * 60 * 60 * 1000;
 
       res.cookie('refreshToken', refreshToken, {
         httpOnly: true,
@@ -100,7 +100,7 @@ export class AuthController {
 
   static async refreshToken(req: Request, res: Response, next: NextFunction) {
     try {
-      const token = req.cookies.refreshToken || req.body.refreshToken;
+      const token = req.body?.refreshToken || req.cookies?.refreshToken;
       if (!token) {
         throw new AppError('Refresh token is required', 400);
       }
@@ -132,6 +132,35 @@ export class AuthController {
       if (token) {
         await AuthService.logout(token);
         await prisma.session.deleteMany({ where: { token } });
+      }
+
+      // Also mark OFFLINE via Authorization header if available
+      const authHeader = req.headers['authorization'];
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        try {
+          const decoded: any = jwt.decode(authHeader.substring(7));
+          if (decoded?.userId) {
+            const now = new Date();
+            await prisma.user.update({
+              where: { id: decoded.userId },
+              data: { 
+                desktopStatus: 'OFFLINE',
+                desktopClosedAt: now,
+              },
+            });
+            await prisma.timeEntry.updateMany({
+              where: {
+                userId: decoded.userId,
+                endTime: null,
+              },
+              data: {
+                endTime: now,
+              },
+            });
+            await redis.del(`active_user:${decoded.userId}`);
+            await redis.del(`user_force_killed:${decoded.userId}`);
+          }
+        } catch (e) {}
       }
 
       res.clearCookie('refreshToken', {

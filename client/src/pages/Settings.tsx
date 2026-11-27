@@ -1,11 +1,24 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Settings as SettingsIcon, Save, RefreshCw, Eye, Image, Clock, AppWindow, Key, ShieldCheck, User as UserIcon, Lock, Plus, Trash2, Sparkles, Filter } from 'lucide-react';
+import { Settings as SettingsIcon, Save, RefreshCw, Eye, Image, Clock, AppWindow, Key, ShieldCheck, User as UserIcon, Lock, Plus, Trash2, Sparkles, Filter, Compass, Zap, Check, Search, Download, CheckCircle2, AlertTriangle, Laptop } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 interface Team {
   id: string;
   name: string;
+}
+
+interface AdminUserVersion {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  role: string;
+  team: { name: string } | null;
+  desktopInstalled: boolean;
+  desktopAppVersion?: string | null;
+  lastDesktopPing?: string | null;
+  desktopStatus?: string | null;
 }
 
 interface ProductivityRule {
@@ -15,6 +28,15 @@ interface ProductivityRule {
   pattern: string | null;
   category: 'PRODUCTIVE' | 'UNPRODUCTIVE' | 'NEUTRAL';
   team?: { id: string; name: string } | null;
+}
+
+interface DiscoveredApp {
+  appName: string;
+  totalDuration: number;
+  activityCount: number;
+  hasCustomRule: boolean;
+  currentCategory: 'PRODUCTIVE' | 'UNPRODUCTIVE' | 'NEUTRAL';
+  isSmartDictMatch: boolean;
 }
 
 export const Settings: React.FC = () => {
@@ -40,6 +62,10 @@ export const Settings: React.FC = () => {
   // Productivity Rules states (Admin)
   const [teams, setTeams] = useState<Team[]>([]);
   const [rules, setRules] = useState<ProductivityRule[]>([]);
+  const [discoveredApps, setDiscoveredApps] = useState<DiscoveredApp[]>([]);
+  const [activeRulesTab, setActiveRulesTab] = useState<'custom' | 'discovered'>('custom');
+  const [discoveredSearch, setDiscoveredSearch] = useState('');
+  const [isLoadingDiscovered, setIsLoadingDiscovered] = useState(false);
   const [selectedRuleTeam, setSelectedRuleTeam] = useState<string>('all');
   const [newAppName, setNewAppName] = useState('');
   const [newPattern, setNewPattern] = useState('');
@@ -47,8 +73,34 @@ export const Settings: React.FC = () => {
   const [newRuleTeamId, setNewRuleTeamId] = useState<string>('');
   const [isSavingRule, setIsSavingRule] = useState(false);
 
+  const [appUsers, setAppUsers] = useState<AdminUserVersion[]>([]);
+  const [latestVersion, setLatestVersion] = useState('1.0.7');
   const [isLoading, setIsLoading] = useState(user?.role === 'ADMIN');
   const [isSaving, setIsSaving] = useState(false);
+
+  const formatSecToHours = (sec: number) => {
+    if (!sec || sec < 60) return `${sec || 0}s`;
+    const mins = Math.floor(sec / 60);
+    if (mins < 60) return `${mins}m`;
+    const hours = (mins / 60).toFixed(1);
+    return `${hours}h`;
+  };
+
+  const fetchDiscoveredApps = async () => {
+    if (user?.role !== 'ADMIN') return;
+    setIsLoadingDiscovered(true);
+    try {
+      const res = await fetchWithAuth('/api/admin/productivity-rules/discovered');
+      if (res.ok) {
+        const data = await res.json();
+        setDiscoveredApps(data.discovered || []);
+      }
+    } catch (err) {
+      console.error('Failed to load discovered apps', err);
+    } finally {
+      setIsLoadingDiscovered(false);
+    }
+  };
 
   const fetchRules = async () => {
     if (user?.role !== 'ADMIN') return;
@@ -63,20 +115,22 @@ export const Settings: React.FC = () => {
     }
   };
 
-  const fetchSettings = async () => {
+  const fetchSettings = async (retryCount = 0) => {
     if (user?.role !== 'ADMIN') {
       setIsLoading(false);
       return;
     }
     setIsLoading(true);
     try {
-      const [settingsRes, teamsRes, rulesRes] = await Promise.all([
-        fetchWithAuth('/api/admin/settings'),
-        fetchWithAuth('/api/admin/teams'),
-        fetchWithAuth('/api/admin/productivity-rules'),
+      const [settingsRes, teamsRes, rulesRes, discoveredRes, usersRes] = await Promise.all([
+        fetchWithAuth('/api/admin/settings').catch(() => null),
+        fetchWithAuth('/api/admin/teams').catch(() => null),
+        fetchWithAuth('/api/admin/productivity-rules').catch(() => null),
+        fetchWithAuth('/api/admin/productivity-rules/discovered').catch(() => null),
+        fetchWithAuth('/api/admin/users').catch(() => null),
       ]);
 
-      if (settingsRes.ok) {
+      if (settingsRes && settingsRes.ok) {
         const data = await settingsRes.json();
         if (data.settings) {
           const s = data.settings;
@@ -92,18 +146,49 @@ export const Settings: React.FC = () => {
         }
       }
 
-      if (teamsRes.ok) {
+      if (teamsRes && teamsRes.ok) {
         const teamsData = await teamsRes.json();
         setTeams(teamsData.teams || []);
       }
 
-      if (rulesRes.ok) {
+      if (rulesRes && rulesRes.ok) {
         const rulesData = await rulesRes.json();
         setRules(rulesData.rules || []);
       }
+
+      if (discoveredRes && discoveredRes.ok) {
+        const discData = await discoveredRes.json();
+        setDiscoveredApps(discData.discovered || []);
+      }
+
+      let loadedUsers = false;
+      if (usersRes && usersRes.ok) {
+        const uData = await usersRes.json();
+        if (uData.users) {
+          setAppUsers(uData.users || []);
+          loadedUsers = true;
+        }
+      }
+
+      try {
+        const vRes = await fetch('/updates/latest.yml');
+        if (vRes.ok) {
+          const txt = await vRes.text();
+          const match = txt.match(/version:\s*([0-9.]+)/i);
+          if (match && match[1]) {
+            setLatestVersion(match[1]);
+          }
+        }
+      } catch (e) {}
+
+      if (!loadedUsers && retryCount === 0) {
+        setTimeout(() => fetchSettings(1), 1200);
+      }
     } catch (err) {
       console.error('Error fetching global settings', err);
-      toast.error('Failed to load tracking parameters');
+      if (retryCount === 0) {
+        setTimeout(() => fetchSettings(1), 1200);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -167,6 +252,30 @@ export const Settings: React.FC = () => {
       fetchRules();
     } catch (err: any) {
       toast.error(err.message || 'Error initializing presets');
+    }
+  };
+
+  const handleClassifyApp = async (
+    appName: string,
+    category: 'PRODUCTIVE' | 'UNPRODUCTIVE' | 'NEUTRAL',
+    teamId: string | null = null
+  ) => {
+    try {
+      const res = await fetchWithAuth('/api/admin/productivity-rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appName: appName.trim(),
+          category,
+          teamId,
+        }),
+      });
+
+      if (!res.ok) throw new Error('Failed to classify application');
+      toast.success(`"${appName}" set to ${category.toLowerCase()}`);
+      await Promise.all([fetchRules(), fetchDiscoveredApps()]);
+    } catch (err: any) {
+      toast.error(err.message || 'Error updating classification');
     }
   };
 
@@ -545,184 +654,466 @@ export const Settings: React.FC = () => {
         </form>
       )}
 
-      {/* CARD 3: Department-Based Productivity Rules (Admin Only) */}
+      {/* CARD 3: Productivity Intelligence & Categorization (Admin Only) */}
       {user?.role === 'ADMIN' && (
         <div className="bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800 space-y-6">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
             <div>
               <h3 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                <AppWindow className="w-5 h-5 text-desktime-green" /> Department Productivity Rules
+                <AppWindow className="w-5 h-5 text-desktime-green" /> Productivity Intelligence & Rules
               </h3>
               <p className="text-xs text-gray-500 dark:text-zinc-400 mt-1">
-                Customize which applications & sites are counted as Productive or Unproductive for each team (e.g. Naukri is Productive for HR, but Unproductive for Tech).
+                Autonomous classification engine, department policies, and 1-click classification of discovered software.
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={handleSeedPresets}
-              className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300 border border-emerald-500/20 hover:bg-emerald-100 text-xs font-bold transition-all cursor-pointer"
-            >
-              <Sparkles className="w-4 h-4 text-emerald-600" /> Initialize Standard Presets
-            </button>
-          </div>
-
-          {/* Filter by Department */}
-          <div className="flex items-center gap-2 flex-wrap pt-2">
-            <span className="text-xs font-bold uppercase text-gray-400 dark:text-zinc-500 flex items-center gap-1">
-              <Filter className="w-3.5 h-3.5" /> Department:
-            </span>
-            <button
-              type="button"
-              onClick={() => setSelectedRuleTeam('all')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                selectedRuleTeam === 'all'
-                  ? 'bg-gray-900 text-white dark:bg-white dark:text-black'
-                  : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-zinc-400 hover:bg-gray-200'
-              }`}
-            >
-              All Rules ({rules.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedRuleTeam('global')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                selectedRuleTeam === 'global'
-                  ? 'bg-gray-900 text-white dark:bg-white dark:text-black'
-                  : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-zinc-400 hover:bg-gray-200'
-              }`}
-            >
-              🌐 Global Company Default
-            </button>
-            {teams.map((t) => (
+            <div className="flex items-center gap-2 flex-wrap">
               <button
-                key={t.id}
                 type="button"
-                onClick={() => setSelectedRuleTeam(t.id)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                  selectedRuleTeam === t.id
-                    ? 'bg-gray-900 text-white dark:bg-white dark:text-black'
-                    : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-zinc-400 hover:bg-gray-200'
-                }`}
+                onClick={fetchDiscoveredApps}
+                disabled={isLoadingDiscovered}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-zinc-300 hover:bg-gray-200 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
               >
-                🏢 {t.name}
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingDiscovered ? 'animate-spin' : ''}`} /> Refresh Apps
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={handleSeedPresets}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300 border border-emerald-500/20 hover:bg-emerald-100 text-xs font-bold transition-all cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-emerald-600" /> Standard Presets
+              </button>
+            </div>
           </div>
 
-          {/* Add Rule Form */}
-          <form onSubmit={handleAddRule} className="p-4 rounded-2xl bg-gray-50/70 dark:bg-zinc-800/40 border border-gray-200/80 dark:border-zinc-800 flex flex-col md:flex-row gap-3 items-end">
-            <div className="flex-1 w-full">
-              <label className="block text-[11px] font-bold text-gray-500 uppercase mb-1">Application / Domain Name</label>
-              <input
-                type="text"
-                placeholder="e.g. Naukri, LinkedIn, VS Code, Instagram"
-                value={newAppName}
-                onChange={(e) => setNewAppName(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-desktime-green"
-              />
+          {/* Autonomous Engine Badge Banner */}
+          <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-50/80 to-teal-50/40 dark:from-emerald-950/20 dark:to-teal-950/10 border border-emerald-500/20 flex items-start gap-3">
+            <div className="p-2 rounded-xl bg-emerald-500 text-white shrink-0 mt-0.5">
+              <Zap className="w-4 h-4" />
             </div>
-
-            <div className="w-full md:w-44">
-              <label className="block text-[11px] font-bold text-gray-500 uppercase mb-1">Target Department</label>
-              <select
-                value={newRuleTeamId}
-                onChange={(e) => setNewRuleTeamId(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-desktime-green"
-              >
-                <option value="">🌐 Global Default</option>
-                {teams.map((t) => (
-                  <option key={t.id} value={t.id}>🏢 {t.name}</option>
-                ))}
-              </select>
+            <div className="text-xs">
+              <h4 className="font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
+                Autonomous Productivity Engine Active
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300">
+                  100+ Built-in Apps
+                </span>
+              </h4>
+              <p className="text-emerald-800/80 dark:text-emerald-300/80 mt-1 leading-relaxed">
+                Standard engineering, office, collaboration, and design tools (VS Code, GitHub, Teams, Slack, Notion, Jira, Figma, etc.) are automatically classified without manual setup. Unclassified software during tracked work hours defaults to <strong>Productive</strong> so employees are never unfairly penalized. You can customize any rule below or 1-click classify apps from your team's live activity inbox.
+              </p>
             </div>
+          </div>
 
-            <div className="w-full md:w-36">
-              <label className="block text-[11px] font-bold text-gray-500 uppercase mb-1">Productivity</label>
-              <select
-                value={newCategory}
-                onChange={(e) => setNewCategory(e.target.value as any)}
-                className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-desktime-green font-semibold"
-              >
-                <option value="PRODUCTIVE">🟢 Productive</option>
-                <option value="NEUTRAL">🟡 Neutral</option>
-                <option value="UNPRODUCTIVE">🔴 Unproductive</option>
-              </select>
-            </div>
-
+          {/* Mode Tabs: Custom Rules vs Discovered Apps */}
+          <div className="flex items-center gap-2 border-b border-gray-100 dark:border-zinc-800 pb-3">
             <button
-              type="submit"
-              disabled={isSavingRule}
-              className="w-full md:w-auto px-4 py-2 rounded-xl bg-desktime-green hover:bg-desktime-darkGreen text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow transition-all cursor-pointer disabled:opacity-50"
+              type="button"
+              onClick={() => setActiveRulesTab('custom')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                activeRulesTab === 'custom'
+                  ? 'bg-desktime-green text-white shadow'
+                  : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-zinc-400 hover:bg-gray-200'
+              }`}
             >
-              <Plus className="w-4 h-4" /> Add Rule
+              <AppWindow className="w-3.5 h-3.5" /> Department Rules ({rules.length})
             </button>
-          </form>
+            <button
+              type="button"
+              onClick={() => setActiveRulesTab('discovered')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                activeRulesTab === 'discovered'
+                  ? 'bg-desktime-green text-white shadow'
+                  : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-zinc-400 hover:bg-gray-200'
+              }`}
+            >
+              <Compass className="w-3.5 h-3.5" /> Discovered Apps Inbox
+              {discoveredApps.length > 0 && (
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                  activeRulesTab === 'discovered' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                }`}>
+                  {discoveredApps.length}
+                </span>
+              )}
+            </button>
+          </div>
 
-          {/* Rules Table */}
-          <div className="overflow-x-auto rounded-2xl border border-gray-100 dark:border-zinc-800">
+          {activeRulesTab === 'custom' ? (
+            <>
+              {/* Filter by Department */}
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-bold uppercase text-gray-400 dark:text-zinc-500 flex items-center gap-1">
+                  <Filter className="w-3.5 h-3.5" /> Department:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRuleTeam('all')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    selectedRuleTeam === 'all'
+                      ? 'bg-gray-900 text-white dark:bg-white dark:text-black'
+                      : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-zinc-400 hover:bg-gray-200'
+                  }`}
+                >
+                  All Rules ({rules.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRuleTeam('global')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    selectedRuleTeam === 'global'
+                      ? 'bg-gray-900 text-white dark:bg-white dark:text-black'
+                      : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-zinc-400 hover:bg-gray-200'
+                  }`}
+                >
+                  🌐 Global Company Default
+                </button>
+                {teams.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setSelectedRuleTeam(t.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                      selectedRuleTeam === t.id
+                        ? 'bg-gray-900 text-white dark:bg-white dark:text-black'
+                        : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-zinc-400 hover:bg-gray-200'
+                    }`}
+                  >
+                    🏢 {t.name}
+                  </button>
+                ))}
+              </div>
+
+              {/* Add Rule Form */}
+              <form onSubmit={handleAddRule} className="p-4 rounded-2xl bg-gray-50/70 dark:bg-zinc-800/40 border border-gray-200/80 dark:border-zinc-800 flex flex-col md:flex-row gap-3 items-end">
+                <div className="flex-1 w-full">
+                  <label className="block text-[11px] font-bold text-gray-500 uppercase mb-1">Application / Domain Name</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Naukri, LinkedIn, VS Code, Instagram"
+                    value={newAppName}
+                    onChange={(e) => setNewAppName(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-desktime-green"
+                  />
+                </div>
+
+                <div className="w-full md:w-44">
+                  <label className="block text-[11px] font-bold text-gray-500 uppercase mb-1">Target Department</label>
+                  <select
+                    value={newRuleTeamId}
+                    onChange={(e) => setNewRuleTeamId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-desktime-green"
+                  >
+                    <option value="">🌐 Global Default</option>
+                    {teams.map((t) => (
+                      <option key={t.id} value={t.id}>🏢 {t.name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="w-full md:w-36">
+                  <label className="block text-[11px] font-bold text-gray-500 uppercase mb-1">Productivity</label>
+                  <select
+                    value={newCategory}
+                    onChange={(e) => setNewCategory(e.target.value as any)}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-desktime-green font-semibold"
+                  >
+                    <option value="PRODUCTIVE">🟢 Productive</option>
+                    <option value="NEUTRAL">🟡 Neutral</option>
+                    <option value="UNPRODUCTIVE">🔴 Unproductive</option>
+                  </select>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSavingRule}
+                  className="w-full md:w-auto px-4 py-2 rounded-xl bg-desktime-green hover:bg-desktime-darkGreen text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow transition-all cursor-pointer disabled:opacity-50"
+                >
+                  <Plus className="w-4 h-4" /> Add Rule
+                </button>
+              </form>
+
+              {/* Rules Table */}
+              <div className="overflow-x-auto rounded-2xl border border-gray-100 dark:border-zinc-800">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-gray-50 dark:bg-zinc-800/60 text-gray-500 uppercase font-bold">
+                    <tr>
+                      <th className="px-4 py-3">App / Site</th>
+                      <th className="px-4 py-3">Applies To</th>
+                      <th className="px-4 py-3">Classification</th>
+                      <th className="px-4 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-zinc-800 text-gray-800 dark:text-zinc-200">
+                    {rules
+                      .filter((r) => {
+                        if (selectedRuleTeam === 'all') return true;
+                        if (selectedRuleTeam === 'global') return !r.teamId;
+                        return r.teamId === selectedRuleTeam;
+                      })
+                      .map((r) => (
+                        <tr key={r.id} className="hover:bg-gray-50/50 dark:hover:bg-zinc-800/30 transition-colors">
+                          <td className="px-4 py-2.5 font-bold">{r.appName}</td>
+                          <td className="px-4 py-2.5">
+                            {r.team ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 dark:bg-blue-950/30 dark:text-blue-300 border border-blue-500/20">
+                                🏢 {r.team.name}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300">
+                                🌐 Company Global
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                r.category === 'PRODUCTIVE'
+                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                  : r.category === 'UNPRODUCTIVE'
+                                  ? 'bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300'
+                                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                              }`}
+                            >
+                              {r.category === 'PRODUCTIVE' ? '🟢 Productive' : r.category === 'UNPRODUCTIVE' ? '🔴 Unproductive' : '🟡 Neutral'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteRule(r.id)}
+                              className="text-gray-400 hover:text-red-500 p-1 rounded transition-colors cursor-pointer"
+                              title="Delete rule"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    {rules.length === 0 && (
+                      <tr>
+                        <td colSpan={4} className="text-center py-6 text-gray-400">
+                          No custom rules configured yet. Click "Standard Presets" above to auto-load recommended defaults!
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : (
+            /* Discovered Apps Inbox Tab */
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                <div className="relative w-full sm:w-72">
+                  <Search className="w-4 h-4 text-gray-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    placeholder="Search discovered apps..."
+                    value={discoveredSearch}
+                    onChange={(e) => setDiscoveredSearch(e.target.value)}
+                    className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-gray-200 dark:border-zinc-800 bg-gray-50/50 dark:bg-zinc-800/40 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-desktime-green"
+                  />
+                </div>
+                <div className="text-xs text-gray-500 dark:text-zinc-400">
+                  Showing software active across the team in the last 30 days
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-2xl border border-gray-100 dark:border-zinc-800">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-gray-50 dark:bg-zinc-800/60 text-gray-500 uppercase font-bold">
+                    <tr>
+                      <th className="px-4 py-3">Discovered Software</th>
+                      <th className="px-4 py-3">30-Day Usage</th>
+                      <th className="px-4 py-3">Log Count</th>
+                      <th className="px-4 py-3">System Evaluation</th>
+                      <th className="px-4 py-3 text-right">1-Click Categorization</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-zinc-800 text-gray-800 dark:text-zinc-200">
+                    {discoveredApps
+                      .filter((app) =>
+                        app.appName.toLowerCase().includes(discoveredSearch.toLowerCase().trim())
+                      )
+                      .map((app) => (
+                        <tr key={app.appName} className="hover:bg-gray-50/50 dark:hover:bg-zinc-800/30 transition-colors">
+                          <td className="px-4 py-3">
+                            <div className="font-bold text-gray-900 dark:text-white">{app.appName}</div>
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-gray-700 dark:text-zinc-300">
+                            {formatSecToHours(app.totalDuration)}
+                          </td>
+                          <td className="px-4 py-3 text-gray-500 dark:text-zinc-400">
+                            {app.activityCount} logs
+                          </td>
+                          <td className="px-4 py-3">
+                            {app.hasCustomRule ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300">
+                                <Check className="w-3 h-3" /> Custom Rule ({app.currentCategory})
+                              </span>
+                            ) : app.isSmartDictMatch ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+                                <Zap className="w-3 h-3" /> Smart Dictionary ({app.currentCategory})
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300">
+                                🟢 Productive (Fallback)
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleClassifyApp(app.appName, 'PRODUCTIVE')}
+                                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                                  app.currentCategory === 'PRODUCTIVE' && app.hasCustomRule
+                                    ? 'bg-emerald-600 text-white shadow-sm'
+                                    : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                }`}
+                                title="Mark as Productive company-wide"
+                              >
+                                🟢 Productive
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleClassifyApp(app.appName, 'NEUTRAL')}
+                                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                                  app.currentCategory === 'NEUTRAL' && app.hasCustomRule
+                                    ? 'bg-amber-600 text-white shadow-sm'
+                                    : 'bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-300'
+                                }`}
+                                title="Mark as Neutral company-wide"
+                              >
+                                🟡 Neutral
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleClassifyApp(app.appName, 'UNPRODUCTIVE')}
+                                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                                  app.currentCategory === 'UNPRODUCTIVE' && app.hasCustomRule
+                                    ? 'bg-red-600 text-white shadow-sm'
+                                    : 'bg-red-50 text-red-700 hover:bg-red-100 dark:bg-red-950/40 dark:text-red-300'
+                                }`}
+                                title="Mark as Unproductive company-wide"
+                              >
+                                🔴 Unproductive
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    {discoveredApps.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="text-center py-8 text-gray-400">
+                          No software activities discovered yet in the last 30 days. As employees work with SR TRACK, newly used applications will appear here for 1-click classification!
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* CARD 4: Private Desktop Tracker Telemetry & Version Rollout (Admin Only) */}
+      {user?.role === 'ADMIN' && (
+        <div className="bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800 space-y-6">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+            <div>
+              <h3 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                <Laptop className="w-5 h-5 text-desktime-green" /> Desktop Tracker App Versions & Rollout
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-zinc-400 mt-1">
+                Private administrative rollout monitor showing installed desktop client versions across employee workstations.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <a
+                href="https://steadyrabbit.duckdns.org/updates/SR%20TRACK.exe"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-zinc-300 hover:bg-gray-200 text-xs font-bold transition-all"
+                download
+              >
+                <Download className="w-3.5 h-3.5" /> Download Installer (.exe)
+              </a>
+              <a
+                href="https://steadyrabbit.duckdns.org/updates/SR-TRACK.zip"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300 border border-emerald-500/20 hover:bg-emerald-100 text-xs font-bold transition-all"
+                download
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-600" /> Download Bundle (.zip)
+              </a>
+            </div>
+          </div>
+
+          {/* Stats Bar */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="p-4 rounded-2xl bg-gray-50 dark:bg-zinc-800/40 border border-gray-100 dark:border-zinc-800">
+              <span className="text-xs text-gray-400 block mb-1">Latest Server Release</span>
+              <span className="text-xl font-bold font-mono text-emerald-600 dark:text-emerald-400">v{latestVersion}</span>
+            </div>
+            <div className="p-4 rounded-2xl bg-gray-50 dark:bg-zinc-800/40 border border-gray-100 dark:border-zinc-800">
+              <span className="text-xs text-gray-400 block mb-1">Up to Date (v{latestVersion})</span>
+              <span className="text-xl font-bold text-gray-800 dark:text-zinc-200">
+                {appUsers.filter((u) => u.desktopAppVersion && u.desktopAppVersion >= latestVersion).length} / {appUsers.filter((u) => u.desktopInstalled).length || appUsers.length} Workstations
+              </span>
+            </div>
+            <div className="p-4 rounded-2xl bg-gray-50 dark:bg-zinc-800/40 border border-gray-100 dark:border-zinc-800">
+              <span className="text-xs text-gray-400 block mb-1">Background Rollout</span>
+              <span className="text-xs font-medium text-gray-500 dark:text-zinc-400 mt-1 block">
+                Workstations auto-check updates every 2 hours and apply v{latestVersion} silently.
+              </span>
+            </div>
+          </div>
+
+          {/* Private Employee Version Table */}
+          <div className="overflow-hidden rounded-2xl border border-gray-100 dark:border-zinc-800">
             <table className="w-full text-left text-xs">
-              <thead className="bg-gray-50 dark:bg-zinc-800/60 text-gray-500 uppercase font-bold">
+              <thead className="bg-gray-50 dark:bg-zinc-800/60 uppercase font-bold text-[10px] text-gray-400 tracking-wider">
                 <tr>
-                  <th className="px-4 py-3">App / Site</th>
-                  <th className="px-4 py-3">Applies To</th>
-                  <th className="px-4 py-3">Classification</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
+                  <th className="py-3 px-4">Employee</th>
+                  <th className="py-3 px-4">Department</th>
+                  <th className="py-3 px-4">Installed Version</th>
+                  <th className="py-3 px-4">Rollout Status</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-100 dark:divide-zinc-800 text-gray-800 dark:text-zinc-200">
-                {rules
-                  .filter((r) => {
-                    if (selectedRuleTeam === 'all') return true;
-                    if (selectedRuleTeam === 'global') return !r.teamId;
-                    return r.teamId === selectedRuleTeam;
-                  })
-                  .map((r) => (
-                    <tr key={r.id} className="hover:bg-gray-50/50 dark:hover:bg-zinc-800/30 transition-colors">
-                      <td className="px-4 py-2.5 font-bold">{r.appName}</td>
-                      <td className="px-4 py-2.5">
-                        {r.team ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 dark:bg-blue-950/30 dark:text-blue-300 border border-blue-500/20">
-                            🏢 {r.team.name}
+              <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
+                {appUsers.map((emp) => {
+                  const isLatest = emp.desktopAppVersion === latestVersion || (emp.desktopAppVersion && emp.desktopAppVersion >= latestVersion);
+                  return (
+                    <tr key={emp.id} className="hover:bg-gray-50/50 dark:hover:bg-zinc-800/20">
+                      <td className="py-3 px-4 font-medium text-gray-900 dark:text-white">
+                        <div>{emp.firstName} {emp.lastName}</div>
+                        <div className="text-[10px] text-gray-400 font-normal">{emp.email}</div>
+                      </td>
+                      <td className="py-3 px-4 text-gray-600 dark:text-zinc-300">
+                        {emp.team?.name || '—'}
+                      </td>
+                      <td className="py-3 px-4 font-mono font-bold">
+                        {emp.desktopInstalled ? (
+                          <span>v{emp.desktopAppVersion || '1.0.2'}</span>
+                        ) : (
+                          <span className="text-gray-400 font-normal font-sans">Never Installed</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        {!emp.desktopInstalled ? (
+                          <span className="text-gray-400">Not Installed</span>
+                        ) : isLatest ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                            <CheckCircle2 className="w-3 h-3" /> Up to Date (v{latestVersion})
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300">
-                            🌐 Company Global
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                            <AlertTriangle className="w-3 h-3" /> Update Pending
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-2.5">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                            r.category === 'PRODUCTIVE'
-                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
-                              : r.category === 'UNPRODUCTIVE'
-                              ? 'bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300'
-                              : 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
-                          }`}
-                        >
-                          {r.category === 'PRODUCTIVE' ? '🟢 Productive' : r.category === 'UNPRODUCTIVE' ? '🔴 Unproductive' : '🟡 Neutral'}
-                        </span>
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteRule(r.id)}
-                          className="text-gray-400 hover:text-red-500 p-1 rounded transition-colors cursor-pointer"
-                          title="Delete rule"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
                     </tr>
-                  ))}
-                {rules.length === 0 && (
-                  <tr>
-                    <td colSpan={4} className="text-center py-6 text-gray-400">
-                      No custom rules configured yet. Click "Initialize Standard Presets" above to auto-load recommended defaults!
-                    </td>
-                  </tr>
-                )}
+                  );
+                })}
               </tbody>
             </table>
           </div>

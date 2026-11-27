@@ -53,23 +53,32 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     // If token expired (401), try refreshing it once
     if (response.status === 401 && currentToken) {
       console.log('Access token expired. Attempting silent refresh...');
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        console.warn('Network offline during 401. Retaining session.');
+        return response;
+      }
       const newToken = await refreshAccessToken();
       if (newToken) {
         headers.set('Authorization', `Bearer ${newToken}`);
-        response = await fetch(input, { ...init, headers });
-      } else {
-        // Refresh token expired too, logout user
-        setUser(null);
-        setAccessToken(null);
+        response = await fetch(input, { ...mergedInit, headers });
       }
+    } else if (response.status === 429) {
+      // Temporary rate limit throttle: retry once after 1.5 seconds
+      console.warn('Rate limit response received. Retrying in 1.5s...');
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      response = await fetch(input, mergedInit);
     }
 
     return response;
   };
 
   const refreshAccessToken = async (): Promise<string | null> => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      console.warn('Cannot refresh token while offline. Retaining session.');
+      return null;
+    }
+
     if (activeRefreshPromise) {
-      console.log('Reusing active refresh token request promise...');
       return activeRefreshPromise;
     }
 
@@ -84,6 +93,17 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         });
 
         if (!res.ok) {
+          // Strictly only logout if server explicitly rejected with 401/403
+          if (res.status === 401 || res.status === 403) {
+            console.warn('Refresh token rejected by server with 401/403.');
+            setUser(null);
+            setAccessToken(null);
+            try {
+              localStorage.removeItem('desktime_auth_token');
+              localStorage.removeItem('desktime_refresh_token');
+              localStorage.removeItem('desktime_auth_user');
+            } catch (e) {}
+          }
           throw new Error('Session expired');
         }
 
@@ -97,6 +117,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         } catch (e) {}
         return data.accessToken;
       } catch (err) {
+        // Network errors or temporary disconnections must NOT log out the user
         return null;
       } finally {
         activeRefreshPromise = null;
@@ -149,6 +170,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }
       localStorage.setItem('desktime_auth_user', JSON.stringify(data.user));
     } catch (e) {}
+    if (typeof window !== 'undefined' && (window as any).electronAPI?.syncSession) {
+      try {
+        (window as any).electronAPI.syncSession(data.accessToken, true, data.user?.role || 'EMPLOYEE', false, false, data.refreshToken, data.user);
+      } catch (e) {}
+    }
     toast.success(`Welcome back, ${data.user.firstName}!`);
   };
 
@@ -177,9 +203,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const logout = async () => {
     try {
       const storedRefreshToken = localStorage.getItem('desktime_refresh_token');
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (accessToken) {
+        headers['Authorization'] = `Bearer ${accessToken}`;
+      }
       await fetch('/api/auth/logout', { 
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         credentials: 'include',
         body: JSON.stringify({ refreshToken: storedRefreshToken }),
       });
@@ -193,6 +223,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         localStorage.removeItem('desktime_refresh_token');
         localStorage.removeItem('desktime_auth_user');
       } catch (e) {}
+      if (typeof window !== 'undefined' && (window as any).electronAPI) {
+        try {
+          (window as any).electronAPI.logout?.();
+          (window as any).electronAPI.syncSession?.(null, false, 'EMPLOYEE', true, false, null);
+        } catch (e) {}
+      }
       toast.success('Logged out successfully');
     }
   };
@@ -200,6 +236,23 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // Run on startup
   useEffect(() => {
     const initAuth = async () => {
+      // 0. Seamless auto-login: Restore native session from Electron wrapper across updates
+      if (typeof window !== 'undefined' && (window as any).electronAPI?.getInitialSession) {
+        try {
+          const nativeSession = (window as any).electronAPI.getInitialSession();
+          if (nativeSession?.token && nativeSession?.refreshToken) {
+            localStorage.setItem('desktime_auth_token', nativeSession.token);
+            localStorage.setItem('desktime_refresh_token', nativeSession.refreshToken);
+            setAccessToken(nativeSession.token);
+            if (nativeSession.user) {
+              setUser(nativeSession.user);
+              localStorage.setItem('desktime_auth_user', JSON.stringify(nativeSession.user));
+              setIsLoading(false);
+            }
+          }
+        } catch (e) {}
+      }
+
       // 1. Immediately restore cached session so user never sees an unnecessary login screen
       const cachedToken = localStorage.getItem('desktime_auth_token');
       const cachedUser = localStorage.getItem('desktime_auth_user');
@@ -211,15 +264,20 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         } catch (e) {}
       }
 
-      // 2. Validate / refresh in background
+      // 2. Validate / refresh in background or fetch current user
       try {
-        const token = await refreshAccessToken();
-        if (token) {
-          await loadCurrentUser(token);
-        } else if (!cachedToken) {
-          setUser(null);
-          setAccessToken(null);
-          setIsLoading(false);
+        if (cachedToken && !cachedUser) {
+          // Token exists from native session but user details not yet fetched
+          await loadCurrentUser(cachedToken);
+        } else {
+          const token = await refreshAccessToken();
+          if (token) {
+            await loadCurrentUser(token);
+          } else if (!cachedToken) {
+            setUser(null);
+            setAccessToken(null);
+            setIsLoading(false);
+          }
         }
       } catch (e) {
         console.warn('initAuth background check:', e);
@@ -231,14 +289,45 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     initAuth();
   }, []);
 
-  // Interval token refresher (every 14 minutes)
+  // Listen for native token refreshes from Electron desktop tray & auto-resume on internet reconnect
+  useEffect(() => {
+    if (typeof window !== 'undefined' && (window as any).electronAPI?.onTokenRefreshed) {
+      (window as any).electronAPI.onTokenRefreshed((data: { token: string; refreshToken?: string }) => {
+        if (data?.token) {
+          console.log('🔄 [AuthContext] Synced token refreshed from native desktop tray.');
+          setAccessToken(data.token);
+          try {
+            localStorage.setItem('desktime_auth_token', data.token);
+            if (data.refreshToken) {
+              localStorage.setItem('desktime_refresh_token', data.refreshToken);
+            }
+          } catch (e) {}
+        }
+      });
+    }
+
+    const handleOnline = () => {
+      console.log('🌐 [Network] Internet reconnected. Silently validating session...');
+      refreshAccessToken().then((newToken) => {
+        if (newToken) loadCurrentUser(newToken);
+      });
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, []);
+
+  // Interval token refresher (only run in browser, NEVER inside desktop app where tray already refreshes!)
   useEffect(() => {
     if (!accessToken) return;
+    if (typeof window !== 'undefined' && (window as any).electronAPI) {
+      console.log('🖥️ [AuthContext] Running inside Desktop App. Delegating token renewal to tray process.');
+      return;
+    }
 
     const interval = setInterval(async () => {
-      console.log('Automatic access token renewal...');
+      console.log('Proactive access token renewal in browser...');
       await refreshAccessToken();
-    }, 14 * 60 * 1000);
+    }, 25 * 60 * 1000); // Proactively renew every 25 minutes before 2-hour expiry
 
     return () => clearInterval(interval);
   }, [accessToken]);

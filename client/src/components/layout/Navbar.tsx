@@ -1,8 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { ThemeToggle } from './ThemeToggle';
-import { Menu, Clock, ChevronRight } from 'lucide-react';
+import { Menu, Clock, ChevronRight, RefreshCw } from 'lucide-react';
 
 interface NavbarProps {
   sidebarOpen: boolean;
@@ -12,6 +12,21 @@ interface NavbarProps {
 export const Navbar: React.FC<NavbarProps> = ({ sidebarOpen, setSidebarOpen }) => {
   const { user } = useAuth();
   const location = useLocation();
+  const [isReloading, setIsReloading] = useState(false);
+
+  const handleReload = () => {
+    setIsReloading(true);
+    try {
+      if (typeof window !== 'undefined' && (window as any).electronAPI?.reloadApp) {
+        (window as any).electronAPI.reloadApp();
+      } else {
+        window.location.reload();
+      }
+    } catch (e) {
+      window.location.reload();
+    }
+    setTimeout(() => setIsReloading(false), 2000);
+  };
 
   // Create simple Breadcrumbs based on the path
   const pathnames = location.pathname.split('/').filter((x) => x);
@@ -68,7 +83,16 @@ export const Navbar: React.FC<NavbarProps> = ({ sidebarOpen, setSidebarOpen }) =
             </div>
           </div>
 
-          <div className="flex items-center space-x-4">
+          <div className="flex items-center space-x-2 sm:space-x-3">
+            <button
+              onClick={handleReload}
+              title="Refresh App & Clear Cache"
+              aria-label="Refresh App & Clear Cache"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-gray-600 bg-gray-100 hover:bg-gray-200 dark:text-zinc-300 dark:bg-zinc-900 dark:hover:bg-zinc-800 rounded-xl transition-all cursor-pointer border border-gray-200/60 dark:border-zinc-800 shadow-xs"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isReloading ? 'animate-spin text-desktime-green' : 'text-gray-500 dark:text-zinc-400'}`} />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
             <ThemeToggle />
             
             <div className="flex items-center">

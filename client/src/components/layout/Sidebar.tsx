@@ -11,6 +11,7 @@ import {
   LogOut,
   FolderKanban,
   ClipboardList,
+  Timer,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -35,10 +36,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, setIsOpen }) => {
       roles: ['ADMIN', 'EMPLOYEE'],
     },
     {
-      name: 'My Reports',
+      name: 'Reports',
       path: '/reports',
       icon: <BarChart3 className="w-5 h-5" />,
       roles: ['ADMIN', 'EMPLOYEE'],
+    },
+    {
+      name: 'My Dashboard',
+      path: '/my-dashboard',
+      icon: <Timer className="w-5 h-5" />,
+      roles: ['ADMIN'],
     },
     {
       name: 'Employees',

@@ -186,24 +186,42 @@ export class LocalTimeTrackingProvider implements ITimeTrackingProvider {
     if (!data.endTime && !data.isManual) {
       const user = await prisma.user.findUnique({ where: { id: userId } });
       const now = new Date();
-      let closeTime = now;
 
-      // If user was offline/closed before now, cap the entry to when they actually stopped working
-      if (user?.desktopStatus === 'OFFLINE' && user?.desktopClosedAt) {
-        closeTime = user.desktopClosedAt;
-      } else if (user?.lastDesktopPing && (now.getTime() - user.lastDesktopPing.getTime()) > 5 * 60 * 1000) {
-        closeTime = user.lastDesktopPing;
-      }
-
-      await prisma.timeEntry.updateMany({
+      const openEntries = await prisma.timeEntry.findMany({
         where: {
           userId,
           endTime: null,
         },
-        data: {
-          endTime: closeTime,
-        },
       });
+
+      for (const openEntry of openEntries) {
+        let closeTime = now;
+
+        // If user was offline/closed before now, only cap if desktopClosedAt occurred AFTER the entry started
+        if (
+          user?.desktopStatus === 'OFFLINE' &&
+          user?.desktopClosedAt &&
+          user.desktopClosedAt > openEntry.startTime
+        ) {
+          closeTime = user.desktopClosedAt;
+        } else if (
+          user?.lastDesktopPing &&
+          user.lastDesktopPing > openEntry.startTime &&
+          (now.getTime() - user.lastDesktopPing.getTime()) > 5 * 60 * 1000
+        ) {
+          closeTime = user.lastDesktopPing;
+        }
+
+        // Failsafe: closeTime must never be earlier than startTime
+        if (closeTime < openEntry.startTime) {
+          closeTime = now;
+        }
+
+        await prisma.timeEntry.update({
+          where: { id: openEntry.id },
+          data: { endTime: closeTime },
+        });
+      }
     }
 
     return await prisma.timeEntry.create({

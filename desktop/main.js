@@ -3,8 +3,17 @@ const path = require('path');
 const fs = require('fs');
 const { execSync } = require('child_process');
 
-// Disable hardware acceleration to eliminate black screen bugs on Windows
+// Disable hardware acceleration to eliminate black screen bugs and GPU driver RAM bloat
 app.disableHardwareAcceleration();
+
+// Low-memory & smooth multitasking flags for background desktop tracking
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=64 --lite-mode');
+app.commandLine.appendSwitch('disable-site-isolation-trials');
+
+// Set App User Model ID so Windows Notification Center displays native toasts properly
+if (process.platform === 'win32') {
+  app.setAppUserModelId('electron.app.SR TRACK');
+}
 
 // Enforce single instance - strictly prevent duplicate app processes and multiple tray icons
 const gotTheLock = app.requestSingleInstanceLock();
@@ -13,8 +22,14 @@ if (!gotTheLock) {
   app.quit();
   process.exit(0);
 } else {
-  app.on('second-instance', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+  app.on('second-instance', (event, commandLine) => {
+    // Only show window if user explicitly launched the app (NOT background supervisor)
+    if (commandLine && commandLine.some(arg => arg.includes('--hidden') || arg.includes('--background'))) {
+      return;
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow();
+    } else {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
@@ -23,13 +38,15 @@ if (!gotTheLock) {
 }
 
 const PUBLIC_SERVER_URL = 'https://steadyrabbit.duckdns.org';
-const API_BASE = app.isPackaged ? PUBLIC_SERVER_URL : (process.env.API_BASE || 'http://localhost:5000');
-const WEB_URL = app.isPackaged ? PUBLIC_SERVER_URL : (process.env.WEB_URL || 'http://localhost:5173');
+const API_BASE = process.env.API_BASE || PUBLIC_SERVER_URL;
+const WEB_URL = process.env.WEB_URL || PUBLIC_SERVER_URL;
 
 let mainWindow = null;
 let tray = null;
 let token = null;
+let refreshToken = null;
 let userRole = 'EMPLOYEE';
+let savedUser = null;
 let isClockedIn = false;
 let userManuallyPaused = false;
 let isOnBreak = false;
@@ -38,20 +55,116 @@ let offlineLogQueue = [];
 
 // Persistent local config path for session token and auto-login
 const configPath = path.join(app.getPath('userData'), 'steady_rabbit_config.json');
+const debugLogFile = path.join(app.getPath('userData'), 'debug.log');
+
+// Seamless test build session inheritance: copy saved login from installed app if empty
+try {
+  if (!fs.existsSync(configPath)) {
+    const installedConfig = path.join(app.getPath('appData'), 'sr-track', 'steady_rabbit_config.json');
+    if (fs.existsSync(installedConfig)) {
+      fs.mkdirSync(app.getPath('userData'), { recursive: true });
+      fs.copyFileSync(installedConfig, configPath);
+    }
+  }
+} catch (e) {}
+
+const origLog = console.log;
+const origWarn = console.warn;
+const origError = console.error;
+function appendLog(level, ...args) {
+  try {
+    const msg = `[${new Date().toISOString()}] [${level}] ${args.map(a => typeof a === 'object' ? JSON.stringify(a) : a).join(' ')}\n`;
+    fs.appendFileSync(debugLogFile, msg, 'utf8');
+  } catch (e) {}
+}
+console.log = (...args) => { appendLog('INFO', ...args); origLog(...args); };
+console.warn = (...args) => { appendLog('WARN', ...args); origWarn(...args); };
+console.error = (...args) => { appendLog('ERROR', ...args); origError(...args); };
 
 // Desktop Native Notification Utility
 function showDesktopNotification(title, body) {
   try {
     const { Notification } = require('electron');
     if (Notification.isSupported()) {
-      new Notification({
+      const notif = new Notification({
         title: title || 'SR TRACK',
         body: body || '',
         icon: path.join(__dirname, 'assets', 'icon.png'),
-      }).show();
+        silent: false,
+      });
+      notif.on('click', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      });
+      notif.show();
+      console.log(`🔔 [Notification] Dispatched: "${title}" - "${body}"`);
+    } else {
+      console.warn('⚠️ [Notification] Electron Notification is not supported on this OS');
     }
   } catch (e) {
     console.warn('Failed to display native notification:', e.message);
+  }
+}
+
+// Silent Auto-Updater Configuration (Option 2 - Hands-free background updates)
+let autoUpdater = null;
+let isUpdating = false;
+try {
+  const updaterModule = require('electron-updater');
+  autoUpdater = updaterModule.autoUpdater;
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.logger = console;
+
+  autoUpdater.on('checking-for-update', () => {
+    console.log('🔍 [Auto-Updater] Checking for updates on server...');
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    console.log(`🚀 [Auto-Updater] New version v${info.version} found! Downloading silently in background...`);
+  });
+
+  autoUpdater.on('update-not-available', (info) => {
+    console.log(`✅ [Auto-Updater] App is up to date (v${app.getVersion()}).`);
+  });
+
+  autoUpdater.on('error', (err) => {
+    console.warn('⚠️ [Auto-Updater] Update check error:', err.message);
+  });
+
+  autoUpdater.on('download-progress', (progressObj) => {
+    console.log(`📥 [Auto-Updater] Downloading update: ${Math.round(progressObj.percent)}%`);
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    console.log(`🎉 [Auto-Updater] Version v${info.version} downloaded silently. Restarting in background...`);
+    try {
+      isUpdating = true;
+      app.isQuitting = true;
+      if (token) saveStoredSession(token, userRole, refreshToken, savedUser, true);
+      setTimeout(() => {
+        autoUpdater.quitAndInstall(true, true);
+      }, 500);
+    } catch (err) {
+      console.warn('Silent restart failed, will install on exit:', err.message);
+    }
+  });
+} catch (e) {
+  console.warn('⚠️ [Auto-Updater] electron-updater module initialization failed:', e.message);
+}
+
+function checkForAppUpdates() {
+  if (!app.isPackaged || !autoUpdater) return;
+  try {
+    console.log('🔍 [Auto-Updater] Triggering background update check...');
+    autoUpdater.checkForUpdates().catch((err) => {
+      console.warn('⚠️ [Auto-Updater] Check failed:', err.message);
+    });
+  } catch (err) {
+    console.warn('⚠️ [Auto-Updater] Update check error:', err.message);
   }
 }
 
@@ -109,11 +222,19 @@ function loadStoredSession() {
       const data = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       if (data && data.token) {
         token = data.token;
+        refreshToken = data.refreshToken || null;
         userRole = data.role || 'EMPLOYEE';
+        savedUser = data.user || null;
         const todayDate = new Date().toDateString();
         userManuallyPaused = data.userManuallyPausedDate === todayDate;
         isOnBreak = !!data.isOnBreak;
         console.log(`🔑 [Steady Rabbit] Stored authentication session restored (Role: ${userRole}, userManuallyPaused: ${userManuallyPaused}, isOnBreak: ${isOnBreak}).`);
+        // Proactively refresh token if refresh token is present
+        if (refreshToken) {
+          refreshAuthToken().then(() => syncServerTimeStats()).catch(() => {});
+        } else {
+          syncServerTimeStats().catch(() => {});
+        }
       }
     }
   } catch (err) {
@@ -121,16 +242,21 @@ function loadStoredSession() {
   }
 }
 
-function saveStoredSession(newToken, newRole = 'EMPLOYEE') {
+function saveStoredSession(newToken, newRole = 'EMPLOYEE', newRefreshToken = null, newUser = null, isUpdatingStatus = false) {
   try {
     const todayDate = new Date().toDateString();
+    if (newRefreshToken) refreshToken = newRefreshToken;
+    if (newUser) savedUser = newUser;
     fs.writeFileSync(
       configPath,
       JSON.stringify({
         token: newToken,
+        refreshToken: refreshToken,
         role: newRole,
+        user: savedUser,
         userManuallyPausedDate: userManuallyPaused ? todayDate : null,
         isOnBreak,
+        isUpdating: isUpdatingStatus,
         savedAt: new Date().toISOString(),
       }),
       'utf8'
@@ -140,10 +266,66 @@ function saveStoredSession(newToken, newRole = 'EMPLOYEE') {
   }
 }
 
+let isRefreshing = false;
+async function refreshAuthToken() {
+  if (!refreshToken || isRefreshing) return token;
+  isRefreshing = true;
+  try {
+    console.log('🔄 [Steady Rabbit] Refreshing access token via API...');
+    const res = await fetch(`${API_BASE}/api/auth/refresh-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.accessToken) {
+        token = data.accessToken;
+        if (data.refreshToken) {
+          refreshToken = data.refreshToken;
+        }
+        saveStoredSession(token, userRole, refreshToken);
+        console.log('✅ [Steady Rabbit] Access token refreshed successfully.');
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('session:token-refreshed', { token, refreshToken });
+        }
+        return token;
+      }
+    } else {
+      console.warn('⚠️ [Steady Rabbit] Token refresh returned status:', res.status);
+    }
+  } catch (e) {
+    console.warn('Failed to refresh token:', e.message);
+  } finally {
+    isRefreshing = false;
+  }
+  return token;
+}
+
+// Proactive refresh every 10 minutes so tokens never expire
+setInterval(refreshAuthToken, 10 * 60 * 1000);
+
+async function fetchWithAuth(url, options = {}) {
+  let headers = { ...(options.headers || {}) };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  let res = await fetch(url, { ...options, headers });
+  if (res.status === 401 && refreshToken) {
+    console.log('⚠️ [Steady Rabbit] 401 encountered. Attempting automatic token refresh...');
+    const newToken = await refreshAuthToken();
+    if (newToken) {
+      headers['Authorization'] = `Bearer ${newToken}`;
+      res = await fetch(url, { ...options, headers });
+    }
+  }
+  return res;
+}
+
 function setUserManuallyPaused(paused) {
   userManuallyPaused = paused;
   if (token) {
-    saveStoredSession(token, userRole);
+    saveStoredSession(token, userRole, refreshToken);
   }
 }
 
@@ -155,38 +337,172 @@ function clearStoredSession() {
   } catch (err) {}
 }
 
-// Active window tracking script path (Windows)
-const activeWindowPs1 = path.join(__dirname, 'active_window.ps1');
+// Native Win32 Background Window Watcher (0.00% CPU helper)
+let windowWatcherProcess = null;
 
-// Ensure active_window.ps1 exists on Windows
-if (process.platform === 'win32' && !fs.existsSync(activeWindowPs1)) {
-  const psScript = `
-$sig = @'
-[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-[DllImport("user32.dll", CharSet = CharSet.Auto)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int count);
-'@
-if (-not ([System.Management.Automation.PSTypeName]'Win32ActiveWindow').Type) {
-    Add-Type -MemberDefinition $sig -Name "Win32ActiveWindow" -Namespace "Win32Functions"
+function getWindowWatcherExePath() {
+  if (!app.isPackaged) {
+    return path.join(__dirname, 'bin', 'window_watcher.exe');
+  }
+  const unpackedPath = path.join(process.resourcesPath, 'app.asar.unpacked', 'bin', 'window_watcher.exe');
+  if (fs.existsSync(unpackedPath)) return unpackedPath;
+  const directPath = path.join(path.dirname(app.getPath('exe')), 'resources', 'bin', 'window_watcher.exe');
+  if (fs.existsSync(directPath)) return directPath;
+  return path.join(__dirname, 'bin', 'window_watcher.exe');
 }
-$hwnd = [Win32Functions.Win32ActiveWindow]::GetForegroundWindow()
-$title = New-Object System.Text.StringBuilder 256
-[Win32Functions.Win32ActiveWindow]::GetWindowText($hwnd, $title, 256) | Out-Null
-$title.ToString()
+
+function startWindowWatcherProcess() {
+  if (process.platform !== 'win32') return;
+  if (windowWatcherProcess && !windowWatcherProcess.killed) return;
+
+  const exePath = getWindowWatcherExePath();
+  if (!fs.existsSync(exePath)) {
+    console.warn('⚠️ [WindowWatcher] Native helper not found at', exePath, '- using fallback.');
+    return;
+  }
+
+  try {
+    const { spawn } = require('child_process');
+    windowWatcherProcess = spawn(exePath, [], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+      detached: false,
+    });
+
+    let buffer = '';
+    windowWatcherProcess.stdout.on('data', (data) => {
+      buffer += data.toString('utf8');
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed) {
+          cachedWindowTitle = trimmed;
+          lastWindowTitleFetch = Date.now();
+        }
+      }
+    });
+
+    windowWatcherProcess.on('exit', (code) => {
+      windowWatcherProcess = null;
+      if (!app.isQuitting) {
+        setTimeout(startWindowWatcherProcess, 3000);
+      }
+    });
+
+    console.log('⚡ [WindowWatcher] Native Win32 helper running (0.00% CPU mode).');
+  } catch (err) {
+    console.warn('Failed to start native WindowWatcher:', err.message);
+  }
+}
+
+function stopWindowWatcherProcess() {
+  if (windowWatcherProcess) {
+    try {
+      windowWatcherProcess.kill();
+    } catch (e) {}
+    windowWatcherProcess = null;
+  }
+}
+
+// Active window tracking script path (Windows fallback)
+function getActiveWindowPs1Path() {
+  try {
+    const userData = app.getPath('userData');
+    return path.join(userData, 'active_window.ps1');
+  } catch (e) {
+    return path.join(os.tmpdir(), 'sr_active_window.ps1');
+  }
+}
+
+function ensureActiveWindowScript() {
+  if (process.platform !== 'win32') return;
+  const scriptPath = getActiveWindowPs1Path();
+  try {
+    const psScript = `
+Add-Type @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class Win32Active {
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+}
+'@ -ErrorAction SilentlyContinue
+
+$hwnd = [Win32Active]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) {
+    [Console]::Out.Write("")
+    exit
+}
+
+$sb = New-Object System.Text.StringBuilder 512
+[Win32Active]::GetWindowText($hwnd, $sb, 512) | Out-Null
+$title = $sb.ToString().Trim()
+
+$procId = [uint32]0
+[Win32Active]::GetWindowThreadProcessId($hwnd, [ref]$procId) | Out-Null
+$procName = ""
+if ($procId -gt 0) {
+    $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
+    if ($proc) {
+        $procName = $proc.ProcessName
+    }
+}
+
+if ($title -and $procName) {
+    [Console]::Out.Write("$title - $procName")
+} elseif ($title) {
+    [Console]::Out.Write($title)
+} elseif ($procName) {
+    [Console]::Out.Write($procName)
+} else {
+    [Console]::Out.Write("")
+}
 `;
-  fs.writeFileSync(activeWindowPs1, psScript.trim(), 'utf8');
+    fs.writeFileSync(scriptPath, psScript.trim(), 'utf8');
+  } catch (err) {
+    console.warn('Failed to write active window script:', err.message);
+  }
+  return scriptPath;
 }
 
 // Cross-Platform Active Window Title Extractor (Windows & macOS)
+let cachedWindowTitle = '';
+let lastWindowTitleFetch = 0;
+
 function getActiveWindowTitle() {
+  // 1. If native Win32 stream helper is running, return cached title in 0.00ms!
+  if (cachedWindowTitle && (windowWatcherProcess || Date.now() - lastWindowTitleFetch < 5000)) {
+    return cachedWindowTitle;
+  }
+  const now = Date.now();
+  if (now - lastWindowTitleFetch < 3000 && cachedWindowTitle) {
+    return cachedWindowTitle;
+  }
   try {
     if (process.platform === 'win32') {
-      const output = execSync(`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${activeWindowPs1}"`, {
+      const scriptPath = getActiveWindowPs1Path();
+      if (!fs.existsSync(scriptPath)) {
+        ensureActiveWindowScript();
+      }
+      const output = execSync(`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, {
         encoding: 'utf8',
-        timeout: 3000,
+        timeout: 2000,
       });
-      return output.trim();
+      const title = output.trim();
+      if (title) {
+        cachedWindowTitle = title;
+        lastWindowTitleFetch = now;
+      }
+      return cachedWindowTitle || '';
     } else if (process.platform === 'darwin') {
-      // macOS: Use osascript (AppleScript) to read frontmost application and window title
       const script = `
         tell application "System Events"
           set frontApp to first application process whose frontmost is true
@@ -198,21 +514,26 @@ function getActiveWindowTitle() {
           return frontAppName & " - " & windowTitle
         end tell
       `;
-      const output = execSync(`osascript -e '${script.replace(/\n/g, ' ')}'`, { encoding: 'utf8', timeout: 3000 });
-      return output.trim();
+      const output = execSync(`osascript -e '${script.replace(/\n/g, ' ')}'`, { encoding: 'utf8', timeout: 2000 });
+      const title = output.trim();
+      if (title) {
+        cachedWindowTitle = title;
+        lastWindowTitleFetch = now;
+      }
+      return cachedWindowTitle || '';
     }
   } catch (err) {
-    return '';
+    return cachedWindowTitle || '';
   }
-  return '';
+  return cachedWindowTitle || '';
 }
 
 function parseAppDetails(title) {
   let appName = 'Desktop Application';
-  let category = 'NEUTRAL';
+  let category = 'PRODUCTIVE';
 
   if (!title) {
-    return { appName: 'Idle', category: 'NEUTRAL' };
+    return { appName: 'Desktop Application', category: 'PRODUCTIVE' };
   }
 
   const lowercaseTitle = title.toLowerCase();
@@ -350,6 +671,8 @@ function isWeekend() {
   return day === 0 || day === 6; // Sunday (0) or Saturday (6)
 }
 
+let lastScreenshotTime = 0;
+
 // Screenshot capturing & upload utility
 async function captureAndUploadScreenshot() {
   if (isWeekend()) {
@@ -363,6 +686,13 @@ async function captureAndUploadScreenshot() {
     return;
   }
 
+  // Minimum interval guard: never capture screenshots closer than 3 minutes (180s) apart
+  const now = Date.now();
+  if (now - lastScreenshotTime < 180000) {
+    console.log(`⏳ [Steady Rabbit] Skipping screenshot: only ${Math.round((now - lastScreenshotTime) / 1000)}s since last screenshot.`);
+    return;
+  }
+
   const currentTitle = getActiveWindowTitle();
   if (isSensitiveWindow(currentTitle)) {
     console.log(`🛡️ [Steady Rabbit Security Shield] Sensitive window detected ("${currentTitle}"). Skipping screenshot capture.`);
@@ -370,6 +700,7 @@ async function captureAndUploadScreenshot() {
   }
 
   try {
+    lastScreenshotTime = now;
     console.log('📸 [Steady Rabbit] Capturing system screenshot...');
     const sources = await desktopCapturer.getSources({
       types: ['screen'],
@@ -381,15 +712,16 @@ async function captureAndUploadScreenshot() {
       return;
     }
 
-    const imgBuffer = sources[0].thumbnail.toPNG();
+    // High-efficiency JPEG compression (~70KB vs 2.5MB PNG): 97% bandwidth savings for smooth Google Meet calls
+    const imgBuffer = sources[0].thumbnail.toJPEG(75);
     const appInfo = parseAppDetails(currentTitle);
     const appName = appInfo.appName || 'Desktop Application';
 
     const boundary = '----WebKitFormBoundarySteadyRabbit' + Math.random().toString(36).substring(2);
     const header = Buffer.from(
       `--${boundary}\r\n` +
-      `Content-Disposition: form-data; name="screenshot"; filename="screenshot.png"\r\n` +
-      `Content-Type: image/png\r\n\r\n`
+      `Content-Disposition: form-data; name="screenshot"; filename="screenshot.jpg"\r\n` +
+      `Content-Type: image/jpeg\r\n\r\n`
     );
     const appField = Buffer.from(
       `\r\n--${boundary}\r\n` +
@@ -399,10 +731,9 @@ async function captureAndUploadScreenshot() {
     const footer = Buffer.from(`\r\n--${boundary}--\r\n`);
     const bodyBuffer = Buffer.concat([header, imgBuffer, appField, footer]);
 
-    const uploadRes = await fetch(`${API_BASE}/api/time/screenshots`, {
+    const uploadRes = await fetchWithAuth(`${API_BASE}/api/time/screenshots`, {
       method: 'POST',
       headers: {
-        'Authorization': `Bearer ${token}`,
         'Content-Type': `multipart/form-data; boundary=${boundary}`,
         'Content-Length': bodyBuffer.length.toString(),
       },
@@ -484,10 +815,9 @@ function startTrackingLoop() {
   if (trackingInterval) clearInterval(trackingInterval);
 
   console.log('🚀 [Steady Rabbit] Work tracking started...');
-  screenshotTickCounter = 0;
-
-  // Capture screenshot instantly on clock in
-  captureAndUploadScreenshot();
+  // Set screenshot tick counter so initial capture occurs 20s after tracking starts, then every interval
+  const reqTicks = Math.max(1, Math.round((trackingSettings.screenshotInterval || 600) / 10));
+  screenshotTickCounter = Math.max(0, reqTicks - 2);
 
   trackingInterval = setInterval(async () => {
     try {
@@ -507,48 +837,72 @@ function startTrackingLoop() {
         return;
       }
 
-      // Instant Lock Detection on Windows (freeze on Win+L immediately)
+      // Instant Lock Detection on Windows (Win+L / Screen Saver)
+      let isScreenLocked = false;
       try {
         const idleState = powerMonitor.getSystemIdleState(1);
         const title = getActiveWindowTitle();
-        const isScreenLocked =
+        isScreenLocked =
           idleState === 'locked' ||
           title === 'Windows Default Lock Screen' ||
           title === 'LogonUI' ||
           title === 'Windows Logon User Interface Host';
-
-        if (isScreenLocked) {
-          console.log('🔒 [Steady Rabbit] Instant Lock Detected. Auto-pausing attendance immediately...');
-          triggerAutoClockOut('Workstation locked');
-          return;
-        }
       } catch (e) {}
 
-      // Evening Passive Time safeguard: auto-pause after 15 minutes (900s) of inactivity outside core shift hours
-      if (!isShiftActive()) {
-        try {
-          const idleSec = powerMonitor.getSystemIdleTime();
-          if (idleSec >= 900) {
-            console.log(`🌙 [Passive Time] Auto-pausing attendance due to ${idleSec}s of inactivity outside core shift.`);
-            triggerAutoClockOut('Inactivity during evening passive time');
-            showDesktopNotification('Steady Rabbit (Passive Time)', 'Attendance paused due to 15 minutes of inactivity outside core shift.');
-            return;
-          }
-        } catch (e) {}
+      // Hardware System-Wide Inactivity Detection (OS Level across ALL apps 24/7)
+      const idleThreshold = trackingSettings.idleThreshold || 300; // default 5 minutes (300s)
+      let osIdleSec = 0;
+      try {
+        osIdleSec = powerMonitor.getSystemIdleTime();
+      } catch (e) {}
+
+      // If screen is locked or untouched beyond threshold, mark as hardware idle
+      const isHardwareIdle = isScreenLocked || osIdleSec >= idleThreshold;
+
+      // Notify the React UI of the TRUE hardware idle state so typing in Antigravity/VS Code NEVER triggers false idle!
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('system:idle-state', {
+          isIdle: isHardwareIdle,
+          idleSeconds: osIdleSec,
+        });
       }
 
-      const title = getActiveWindowTitle();
-      const { appName, category } = parseAppDetails(title);
+      // Update system tray tooltip status
+      currentTrayInfo.isIdle = isHardwareIdle;
+      updateTrayStatus();
 
-      console.log(`[Active Window] App: ${appName} | Category: ${category} | Title: "${title}"`);
+      // Evening Passive Time safeguard: auto-pause after 15 minutes (900s) of inactivity outside core shift hours
+      if (!isShiftActive() && osIdleSec >= 900) {
+        console.log(`🌙 [Passive Time] Auto-pausing attendance due to ${osIdleSec}s of inactivity outside core shift.`);
+        triggerAutoClockOut('Inactivity during evening passive time');
+        showDesktopNotification('Steady Rabbit (Passive Time)', 'Attendance paused due to 15 minutes of inactivity outside core shift.');
+        return;
+      }
+
+      // Log Activity: If hardware idle or screen locked, log as "Away / Idle", otherwise log active application
+      let appName = 'Idle / Away';
+      let category = 'NEUTRAL';
+      let windowTitle = isScreenLocked ? 'Workstation Locked / Away' : 'System Inactivity / Away';
+
+      if (!isHardwareIdle) {
+        const title = getActiveWindowTitle();
+        const details = parseAppDetails(title);
+        appName = details.appName;
+        category = details.category;
+        windowTitle = title;
+        console.log(`[Active Window] App: ${appName} | Category: ${category} | Title: "${windowTitle}"`);
+      } else {
+        console.log(`⏳ [Inactivity / Lock Detected] System idle for ${osIdleSec}s (Locked: ${isScreenLocked}). Logging as Idle.`);
+      }
 
       // Queue log locally
       const currentLog = {
         appName,
-        windowTitle: title,
+        windowTitle,
         url: '',
         duration: 10, // 10 second log intervals
         category,
+        isIdle: isHardwareIdle,
         timestamp: new Date().toISOString(),
       };
       offlineLogQueue.push(currentLog);
@@ -556,13 +910,16 @@ function startTrackingLoop() {
       // Submit activity logs with offline queue buffer resilience
       try {
         const logsToSend = [...offlineLogQueue];
-        const logRes = await fetch(`${API_BASE}/api/time/log-activities`, {
+        const logRes = await fetchWithAuth(`${API_BASE}/api/time/log-activities`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`,
+            'x-app-version': app.getVersion(),
           },
-          body: JSON.stringify({ logs: logsToSend }),
+          body: JSON.stringify({
+            logs: logsToSend,
+            appVersion: app.getVersion(),
+          }),
         });
 
         if (logRes.ok) {
@@ -615,11 +972,10 @@ async function triggerAutoClockIn() {
   if (!token || isClockedIn) return;
   try {
     console.log('⚡ [Steady Rabbit] Triggering Automatic Clock-In...');
-    const res = await fetch(`${API_BASE}/api/time/clock-in`, {
+    const res = await fetchWithAuth(`${API_BASE}/api/time/clock-in`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`,
       },
     });
     if (res.ok) {
@@ -640,11 +996,10 @@ async function triggerAutoClockOut(reason = 'System Sleep / Lock') {
   if (!token || !isClockedIn) return;
   try {
     console.log(`⏸️ [Steady Rabbit] Triggering Automatic Pause/Clock-Out (${reason})...`);
-    const res = await fetch(`${API_BASE}/api/time/clock-out`, {
+    const res = await fetchWithAuth(`${API_BASE}/api/time/clock-out`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`,
       },
     });
     if (res.ok) {
@@ -663,12 +1018,17 @@ async function triggerAutoClockOut(reason = 'System Sleep / Lock') {
 
 // Window creation
 function createWindow() {
+  // Start hidden only if explicitly started with --hidden or --background by supervisor
+  const isHidden = process.argv.some(arg => arg.includes('--hidden') || arg.includes('--background'));
+  const shouldShow = !isHidden;
+
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
+    show: shouldShow,
     resizable: true,
     maximizable: true,
-    title: 'SR TRACK',
+    title: 'SR TRACK (TEST BUILD)',
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -677,6 +1037,27 @@ function createWindow() {
       partition: 'persist:steadyrabbit',
     },
   });
+
+  mainWindow.on('page-title-updated', (event) => {
+    event.preventDefault();
+    mainWindow.setTitle('SR TRACK (TEST BUILD)');
+  });
+
+  // Enable F5 and Ctrl+R reload shortcuts
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown') {
+      if (input.key === 'F5' || (input.control && (input.key === 'r' || input.key === 'R'))) {
+        mainWindow.webContents.reloadIgnoringCache();
+        event.preventDefault();
+      }
+    }
+  });
+
+  // Clear HTTP cache, Service Workers, and Cache Storage on launch so updated bundles load immediately
+  try {
+    mainWindow.webContents.session.clearCache();
+    mainWindow.webContents.session.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] });
+  } catch (e) {}
 
   mainWindow.loadURL(WEB_URL);
 
@@ -687,6 +1068,19 @@ function createWindow() {
         mainWindow.loadURL(WEB_URL);
       }
     }, 2000);
+  });
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (token && refreshToken) {
+      mainWindow.webContents.executeJavaScript(`
+        try {
+          localStorage.setItem('desktime_auth_token', ${JSON.stringify(token)});
+          localStorage.setItem('desktime_refresh_token', ${JSON.stringify(refreshToken)});
+          ${savedUser ? `localStorage.setItem('desktime_auth_user', ${JSON.stringify(JSON.stringify(savedUser))});` : ''}
+          window.dispatchEvent(new Event('storage'));
+        } catch (e) {}
+      `).catch(() => {});
+    }
   });
 
   // Minimize to tray on close
@@ -709,6 +1103,37 @@ let currentTrayInfo = {
   taskName: 'General Work',
 };
 
+// Native Background Timer Ticker (ticks every second independently of webview)
+setInterval(() => {
+  if (isClockedIn && token && !isOnBreak) {
+    if (currentTrayInfo.isIdle) {
+      currentTrayInfo.idleSeconds += 1;
+    } else {
+      currentTrayInfo.workSeconds += 1;
+    }
+    currentTrayInfo.totalSeconds = currentTrayInfo.workSeconds + currentTrayInfo.idleSeconds;
+  }
+}, 1000);
+
+async function syncServerTimeStats() {
+  if (!token) return;
+  try {
+    const res = await fetchWithAuth(`${API_BASE}/api/time/status`);
+    if (res && res.ok) {
+      const data = await res.json();
+      if (data && data.todayWorkSeconds !== undefined) {
+        currentTrayInfo.workSeconds = data.todayWorkSeconds;
+        currentTrayInfo.idleSeconds = data.todayIdleSeconds || 0;
+        currentTrayInfo.totalSeconds = currentTrayInfo.workSeconds + currentTrayInfo.idleSeconds;
+        updateTrayStatus();
+      }
+    }
+  } catch (e) {}
+}
+
+// Proactive timer sync with server every 2 minutes
+setInterval(syncServerTimeStats, 2 * 60 * 1000);
+
 function updateTrayStatus() {
   if (!tray) return;
 
@@ -722,14 +1147,18 @@ function updateTrayStatus() {
   const workMins = Math.floor((currentTrayInfo.workSeconds % 3600) / 60);
 
   let statusText = 'Paused ⏸️';
-  if (isOnBreak) {
+  if (!token) {
+    statusText = 'Logged Out ⚪';
+  } else if (isOnBreak) {
     statusText = 'On 30m Break ☕';
   } else if (isClockedIn) {
     statusText = currentTrayInfo.isIdle ? 'Idle / Break 🟡' : 'Active 🟢';
   }
 
   // Windows Hover Tooltip: Matches dashboard timer exactly!
-  const tooltip = `Steady Rabbit (${statusText})\n⏱️ Tracked Today: ${timeFormatted}\n💼 Active: ${workHrs}h ${workMins}m | 📁 ${currentTrayInfo.projectName}`;
+  const tooltip = !token
+    ? 'Steady Rabbit (Logged Out)\nSign in to start tracking'
+    : `Steady Rabbit (${statusText})\n⏱️ Tracked Today: ${timeFormatted}\n💼 Active: ${workHrs}h ${workMins}m | 📁 ${currentTrayInfo.projectName}`;
   try {
     tray.setToolTip(tooltip);
   } catch (e) {}
@@ -737,11 +1166,31 @@ function updateTrayStatus() {
   // Context menu on right click with live stats, controls and quick access
   const menuItems = [
     { label: `Steady Rabbit • ${statusText}`, enabled: false },
-    { label: `⏱️ Tracked Today: ${hrs}h ${mins}m ${secs}s`, enabled: false },
-    { label: `💼 Active Work Time: ${workHrs}h ${workMins}m`, enabled: false },
-    { label: `📁 Project: ${currentTrayInfo.projectName}`, enabled: false },
-    { type: 'separator' },
   ];
+
+  if (!token) {
+    menuItems.push({ label: '⚪ Logged Out - Sign in to track work', enabled: false });
+    menuItems.push({ type: 'separator' });
+    menuItems.push({
+      label: '🔑 Open & Sign In',
+      click: () => {
+        if (!mainWindow || mainWindow.isDestroyed()) {
+          createWindow();
+        } else {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      },
+    });
+  } else {
+    menuItems.push(
+      { label: `⏱️ Tracked Today: ${hrs}h ${mins}m ${secs}s`, enabled: false },
+      { label: `💼 Active Work Time: ${workHrs}h ${workMins}m`, enabled: false },
+      { label: `📁 Project: ${currentTrayInfo.projectName}`, enabled: false },
+    );
+  }
+  menuItems.push({ type: 'separator' });
 
   if (isOnBreak) {
     menuItems.push({
@@ -807,11 +1256,26 @@ function updateTrayStatus() {
   menuItems.push({
     label: 'Open Dashboard',
     click: () => {
-      if (mainWindow) {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        createWindow();
+      } else {
+        if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.show();
         mainWindow.focus();
       }
     },
+  });
+  menuItems.push({
+    label: '🔄 Check for Updates Now',
+    click: () => {
+      console.log('🔄 [Tray] User clicked Check for Updates Now.');
+      checkForAppUpdates();
+    },
+  });
+  menuItems.push({ type: 'separator' });
+  menuItems.push({
+    label: `SR TRACK v${app.getVersion()}`,
+    enabled: false,
   });
 
   try {
@@ -820,14 +1284,44 @@ function updateTrayStatus() {
 }
 
 function createTray() {
-  const iconPath = path.join(__dirname, 'assets', 'icon.png');
-  const hasIcon = fs.existsSync(iconPath);
+  try {
+    const icoPath = path.join(__dirname, 'assets', 'icon.ico');
+    const pngPath = path.join(__dirname, 'assets', 'icon.png');
+    let iconPath = process.platform === 'win32' && fs.existsSync(icoPath) ? icoPath : (fs.existsSync(pngPath) ? pngPath : null);
 
-  tray = new Tray(hasIcon ? iconPath : path.join(__dirname, 'preload.js'));
+    if (iconPath) {
+      tray = new Tray(iconPath);
+    } else {
+      const { nativeImage } = require('electron');
+      tray = new Tray(nativeImage.createEmpty());
+    }
+  } catch (err) {
+    try {
+      const { nativeImage } = require('electron');
+      tray = new Tray(nativeImage.createEmpty());
+    } catch (e) {}
+  }
   updateTrayStatus();
 
+  tray.on('click', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow();
+    } else {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      if (mainWindow.isVisible()) {
+        mainWindow.focus();
+      } else {
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    }
+  });
+
   tray.on('double-click', () => {
-    if (mainWindow) {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow();
+    } else {
+      if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
     }
@@ -847,16 +1341,102 @@ ipcMain.on('notify:show', (event, { title, body }) => {
   showDesktopNotification(title || 'Steady Rabbit', body || '');
 });
 
+// IPC listener to hard-reload and clear cache from within React
+ipcMain.on('app:reload', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    console.log('🔄 [Steady Rabbit] User requested app reload. Clearing session cache and reloading webContents...');
+    mainWindow.webContents.session.clearCache().then(() => {
+      mainWindow.webContents.reloadIgnoringCache();
+    }).catch(() => {
+      mainWindow.webContents.reloadIgnoringCache();
+    });
+  }
+});
+
+function handleAppLogout() {
+  if (!token && !refreshToken) {
+    return;
+  }
+  console.log('🚪 [Steady Rabbit] User logged out. Stopping tracking loop and clearing session.');
+  stopTrackingLoop();
+  clearStoredSession();
+  token = null;
+  refreshToken = null;
+  isClockedIn = false;
+  isOnBreak = false;
+  userManuallyPaused = false;
+  currentTrayInfo = {
+    totalSeconds: 0,
+    workSeconds: 0,
+    idleSeconds: 0,
+    isIdle: false,
+    projectName: 'Logged Out',
+    taskName: 'Sign in to track',
+  };
+  updateTrayStatus();
+  showDesktopNotification(
+    'SR TRACK — Signed Out',
+    'You have been signed out. Tracking and attendance are paused.'
+  );
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const currentURL = mainWindow.webContents.getURL();
+    if (!currentURL.includes('/login')) {
+      mainWindow.loadURL(`${WEB_URL}/login`);
+    }
+  }
+}
+
+ipcMain.on('session:get-initial', (event) => {
+  event.returnValue = token && refreshToken ? { token, refreshToken, role: userRole, user: savedUser } : null;
+});
+
+function notifyIfLoggedOut() {
+  if (!token) {
+    showDesktopNotification(
+      'SR TRACK — Sign In Required ⚠️',
+      'You are currently logged out. Please sign in so your work hours and productivity are tracked today.'
+    );
+  }
+}
+
+ipcMain.on('session:logout', () => {
+  handleAppLogout();
+});
+
 // IPC Action to sync session from React Context
 ipcMain.on('session:sync', async (event, data) => {
+  if (!data || !data.token) {
+    // Only synchronize if token is provided. Explicit logout is handled exclusively by 'session:logout'
+    return;
+  }
+
   const previousToken = token;
   const previousClockInState = isClockedIn;
 
-  token = data.token;
-  userRole = data.role || 'EMPLOYEE';
+  function isTokenExpired(jwtStr) {
+    try {
+      const parts = jwtStr.split('.');
+      if (parts.length < 2) return true;
+      const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString());
+      return !payload.exp || (payload.exp * 1000) <= Date.now();
+    } catch (e) {
+      return true;
+    }
+  }
+
+  if (data.token && !isTokenExpired(data.token)) {
+    token = data.token;
+  }
+  if (data.refreshToken && !isTokenExpired(data.refreshToken)) {
+    refreshToken = data.refreshToken;
+  }
+  userRole = data.role || userRole || 'EMPLOYEE';
   isClockedIn = data.isClockedIn;
   if (data.isOnBreak !== undefined) {
     isOnBreak = !!data.isOnBreak;
+  }
+  if (data.user) {
+    savedUser = data.user;
   }
 
   // Track if this change was triggered manually by the user
@@ -866,23 +1446,21 @@ ipcMain.on('session:sync', async (event, data) => {
   }
 
   if (token) {
-    saveStoredSession(token, userRole);
+    saveStoredSession(token, userRole, refreshToken, savedUser);
   }
 
-  // If user is an ADMIN, supervisor mode: disable all tracking and screenshots
-  if (userRole === 'ADMIN') {
-    console.log('👑 [Steady Rabbit] Admin session active. Tracking and screenshots disabled for Admin.');
-    stopTrackingLoop();
-    isClockedIn = false;
-    return;
-  }
-
+  // Admins and employees are both actively tracked for attendance and screenshots
   if (isClockedIn && token && !isOnBreak) {
     if (!trackingInterval || previousToken !== token || previousClockInState !== isClockedIn) {
       startTrackingLoop();
     }
   } else {
     stopTrackingLoop();
+    // Auto-resume attendance if user is logged in, not on break, on weekday, and did not manually pause!
+    if (!isWeekend() && token && !userManuallyPaused && !isOnBreak && !isClockedIn) {
+      console.log('🔄 [Steady Rabbit] Attendance auto-resuming from background...');
+      triggerAutoClockIn();
+    }
   }
 });
 
@@ -903,31 +1481,53 @@ ipcMain.on('break:sync', (event, data) => {
 // Silent Background Watchdog Supervisor (Windows)
 function startWatchdogProcess() {
   if (process.platform !== 'win32') return;
+  // Strictly skip watchdog launch for test builds so it never revives the old installed app
+  if (app.getName().includes('test') || process.execPath.includes('win-unpacked') || !app.isPackaged) {
+    console.log('🧪 [Test Mode] Skipping background watchdog supervisor launch.');
+    return;
+  }
   try {
-    const watchdogScript = path.join(__dirname, 'watchdog.js');
-    if (!fs.existsSync(watchdogScript)) return;
+    const installDir = path.dirname(process.execPath);
+    const supervisorPs1 = path.join(__dirname, 'supervisor.ps1');
+    const supervisorVbs = path.join(__dirname, 'supervisor.vbs');
 
-    const { spawn } = require('child_process');
-    const child = spawn(process.execPath, [watchdogScript], {
-      detached: true,
-      stdio: 'ignore',
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-      windowsHide: true,
-    });
-    child.unref();
-    console.log('🛡️ [Steady Rabbit] Watchdog supervisor active in background.');
+    const destPs1 = path.join(installDir, 'supervisor.ps1');
+    const destVbs = path.join(installDir, 'supervisor.vbs');
+
+    if (fs.existsSync(supervisorPs1)) {
+      try { fs.writeFileSync(destPs1, fs.readFileSync(supervisorPs1, 'utf8'), 'utf8'); } catch (e) {}
+    }
+    if (fs.existsSync(supervisorVbs)) {
+      try { fs.writeFileSync(destVbs, fs.readFileSync(supervisorVbs, 'utf8'), 'utf8'); } catch (e) {}
+    }
+
+    // Launch invisible supervisor via Windows built-in wscript.exe
+    // Because it runs under wscript/powershell, Task Manager's "End Task" on SR TRACK cannot terminate it!
+    const targetVbs = fs.existsSync(destVbs) ? destVbs : supervisorVbs;
+    if (fs.existsSync(targetVbs)) {
+      const { spawn } = require('child_process');
+      const child = spawn('wscript.exe', [targetVbs], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+      console.log('🛡️ [Steady Rabbit] Indestructible watchdog supervisor active in background.');
+    }
   } catch (err) {
-    console.warn('Could not launch watchdog process:', err.message);
+    console.warn('Could not launch watchdog supervisor:', err.message);
   }
 }
 
 // App lifecycle hooks
 app.whenReady().then(async () => {
-  // 1. Auto-Start on Windows & macOS Boot
-  app.setLoginItemSettings({
-    openAtLogin: true,
-    openAsHidden: true, // starts minimized in tray
-  });
+  // 1. Auto-Start on Windows & macOS Boot (Production only)
+  if (app.isPackaged && !app.getName().includes('test')) {
+    app.setLoginItemSettings({
+      openAtLogin: true,
+      openAsHidden: true, // starts minimized in tray
+    });
+  }
 
   // 2. Launch Silent Watchdog Supervisor
   startWatchdogProcess();
@@ -951,9 +1551,13 @@ app.whenReady().then(async () => {
   powerMonitor.on('resume', async () => {
     console.log('☀️ [PowerMonitor] Laptop resumed / lid opened. Checking auto-attendance resume...');
     await fetchTrackingSettings();
-    if (!isWeekend() && userRole !== 'ADMIN' && !userManuallyPaused) {
+    if (!isWeekend() && !userManuallyPaused) {
       triggerAutoClockIn();
     }
+    if (!token) {
+      notifyIfLoggedOut();
+    }
+    checkForAppUpdates();
   });
 
   powerMonitor.on('lock-screen', () => {
@@ -964,25 +1568,60 @@ app.whenReady().then(async () => {
   powerMonitor.on('unlock-screen', async () => {
     console.log('🔓 [PowerMonitor] Screen unlocked. Resuming tracking...');
     await fetchTrackingSettings();
-    if (!isWeekend() && userRole !== 'ADMIN' && !userManuallyPaused) {
+    if (!isWeekend() && !userManuallyPaused) {
       triggerAutoClockIn();
     }
+    if (!token) {
+      notifyIfLoggedOut();
+    }
+    checkForAppUpdates();
   });
+
+  // Start native Win32 helper process immediately
+  startWindowWatcherProcess();
 
   createWindow();
   createTray();
 
-  // 6. If we have a saved token, employee role, weekday, and not manually paused, auto-start attendance
-  if (!isWeekend() && token && userRole !== 'ADMIN' && !userManuallyPaused) {
+  // 6. If we have a saved token, weekday, and not manually paused, auto-start attendance
+  if (!isWeekend() && token && !userManuallyPaused) {
     triggerAutoClockIn();
+  } else if (!token) {
+    setTimeout(notifyIfLoggedOut, 3000);
   }
+
+  // Periodic logged-out reminder during core work shift (every 45 minutes)
+  setInterval(() => {
+    if (!token && !isWeekend() && isShiftActive()) {
+      notifyIfLoggedOut();
+    }
+  }, 45 * 60 * 1000);
+
+  // Self-Healing Attendance: If user is actively typing/moving mouse during work shift, auto-resume within 5 seconds
+  setInterval(async () => {
+    try {
+      if (!isClockedIn && !userManuallyPaused && !isOnBreak && !isWeekend() && token && isShiftActive()) {
+        const osIdleSec = powerMonitor.getSystemIdleTime();
+        const title = getActiveWindowTitle();
+        const isLocked = title === 'Windows Default Lock Screen' || title === 'LogonUI' || title === 'Windows Logon User Interface Host';
+        if (osIdleSec < 15 && !isLocked) {
+          console.log('⚡ [Self-Healing Attendance] User active on workstation. Auto-resuming attendance...');
+          await triggerAutoClockIn();
+        }
+      }
+    } catch (e) {}
+  }, 5000);
+
+  // 7. Silent background auto-update checks (Option 2 - every 2 hours and on startup)
+  setTimeout(checkForAppUpdates, 15000);
+  setInterval(checkForAppUpdates, 2 * 60 * 60 * 1000);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 
   app.on('browser-window-focus', async () => {
-    if (!isWeekend() && token && userRole !== 'ADMIN' && !userManuallyPaused && !isOnBreak && !isClockedIn) {
+    if (!isWeekend() && token && !userManuallyPaused && !isOnBreak && !isClockedIn) {
       console.log('👀 [Steady Rabbit] App focused. Auto-resuming attendance...');
       triggerAutoClockIn();
     }
@@ -990,15 +1629,14 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
+  // Keep background tracking and system tray icon alive
 });
 
 app.on('before-quit', async () => {
   app.isQuitting = true;
+  stopWindowWatcherProcess();
   stopTrackingLoop();
-  if (isClockedIn && token) {
+  if (!isUpdating && isClockedIn && token) {
     try {
       await triggerAutoClockOut('App closing / quit');
     } catch (e) {}
@@ -1008,6 +1646,7 @@ app.on('before-quit', async () => {
 process.on('SIGINT', async () => {
   console.log('🛑 [Steady Rabbit] SIGINT / Ctrl+C detected. Exiting gracefully...');
   app.isQuitting = true;
+  stopWindowWatcherProcess();
   stopTrackingLoop();
   if (isClockedIn && token) {
     try {

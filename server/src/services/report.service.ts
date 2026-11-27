@@ -1,4 +1,5 @@
 import prisma from '../config/db';
+import { resolveAutonomousCategory } from './productivityDictionary';
 
 export interface ShiftMetrics {
   totalTimeSec: number;
@@ -53,6 +54,54 @@ export interface DailyAttendanceRow {
   productivityScore: number;
 }
 
+function resolveEntryEndTime(entry: any, userObj: any, forDateStr?: string): Date {
+  if (entry.endTime) return new Date(entry.endTime);
+
+  const start = new Date(entry.startTime);
+  const isToday = new Date().toDateString() === start.toDateString();
+
+  if (isToday) {
+    const lastPing = userObj.lastDesktopPing ? new Date(userObj.lastDesktopPing) : null;
+    const isPingRecent = lastPing && (Date.now() - lastPing.getTime()) < 5 * 60 * 1000;
+
+    if (isPingRecent) {
+      // Actively online / tracking right now
+      return new Date();
+    }
+
+    // Disconnected / offline: cap at last known ping or last activity log timestamp
+    let fallbackEnd = start;
+    if (lastPing && lastPing > fallbackEnd) {
+      fallbackEnd = lastPing;
+    }
+    if (entry.activityLogs && entry.activityLogs.length > 0) {
+      const lastLog = entry.activityLogs[entry.activityLogs.length - 1];
+      const logTime = new Date((lastLog as any).timestamp || (lastLog as any).createdAt || 0);
+      if (logTime > fallbackEnd) {
+        fallbackEnd = logTime;
+      }
+    }
+    return fallbackEnd;
+  } else {
+    // Past day entry that was left unclosed
+    let fallbackEnd = new Date(start.getTime() + 8 * 3600 * 1000);
+    if (userObj.lastDesktopPing) {
+      const pingDate = new Date(userObj.lastDesktopPing);
+      if (pingDate.toDateString() === start.toDateString() && pingDate > start) {
+        fallbackEnd = pingDate;
+      }
+    }
+    if (entry.activityLogs && entry.activityLogs.length > 0) {
+      const lastLog = entry.activityLogs[entry.activityLogs.length - 1];
+      const logTime = new Date((lastLog as any).timestamp || (lastLog as any).createdAt || 0);
+      if (logTime > start && logTime < fallbackEnd) {
+        fallbackEnd = logTime;
+      }
+    }
+    return fallbackEnd;
+  }
+}
+
 export class ReportService {
   static async getReportData(filters: {
     startDate: Date;
@@ -62,12 +111,9 @@ export class ReportService {
   }): Promise<ReportRow[]> {
     const { startDate, endDate, teamId, userId } = filters;
 
-    // Build user filter - Exclude ADMIN users so only employees are reported on
+    // Build user filter - Include all active users (both Employees and Admins)
     const userWhere: any = {
       isActive: true,
-      role: {
-        name: { not: 'ADMIN' },
-      },
     };
     if (userId) {
       userWhere.id = userId;
@@ -122,16 +168,8 @@ export class ReportService {
       const teamRules = allRules.filter((r: any) => r.teamId === u.teamId);
       const globalRules = allRules.filter((r: any) => !r.teamId);
 
-      const resolveCategory = (appName: string, windowTitle: string = '', fallbackCat: string = 'NEUTRAL') => {
-        const text = `${appName} ${windowTitle}`.toLowerCase();
-        if (u.teamId) {
-          const tr = teamRules.find((r: any) => (r.pattern && text.includes(r.pattern.toLowerCase())) || text.includes(r.appName.toLowerCase()));
-          if (tr) return tr.category;
-        }
-        const gr = globalRules.find((r: any) => (r.pattern && text.includes(r.pattern.toLowerCase())) || text.includes(r.appName.toLowerCase()));
-        if (gr) return gr.category;
-        return fallbackCat;
-      };
+      const resolveCategory = (appName: string, windowTitle: string = '', fallbackCat?: string) =>
+        resolveAutonomousCategory(appName, windowTitle, u.teamId, allRules);
 
       let coreTotalSec = 0;
       let coreIdleSec = 0;
@@ -145,12 +183,7 @@ export class ReportService {
 
       for (const entry of u.timeEntries) {
         const start = new Date(entry.startTime);
-        let end = entry.endTime ? new Date(entry.endTime) : null;
-
-        if (!end) {
-          const isToday = new Date().toDateString() === start.toDateString();
-          end = isToday ? new Date() : new Date(start.getTime() + 8 * 3600 * 1000);
-        }
+        const end = resolveEntryEndTime(entry, u);
 
         let durationSec = Math.max(0, Math.floor((end.getTime() - start.getTime()) / 1000));
         if (durationSec > 8 * 3600) {
@@ -202,14 +235,14 @@ export class ReportService {
       coreProdSec = Math.min(coreActiveSec, coreProdSec);
       coreUnprodSec = Math.min(Math.max(0, coreActiveSec - coreProdSec), coreUnprodSec);
       const coreNeutralSec = Math.max(0, coreActiveSec - coreProdSec - coreUnprodSec);
-      const coreScore = coreTotalSec > 0 ? Math.round((coreProdSec / coreTotalSec) * 100) : 0;
+      const coreScore = coreTotalSec >= 60 ? Math.round((coreProdSec / coreTotalSec) * 100) : 0;
 
       // Reconcile Passive active, prod, unprod, neutral
       const passiveActiveSec = Math.max(0, passiveTotalSec - passiveIdleSec);
       passiveProdSec = Math.min(passiveActiveSec, passiveProdSec);
       passiveUnprodSec = Math.min(Math.max(0, passiveActiveSec - passiveProdSec), passiveUnprodSec);
       const passiveNeutralSec = Math.max(0, passiveActiveSec - passiveProdSec - passiveUnprodSec);
-      const passiveScore = passiveTotalSec > 0 ? Math.round((passiveProdSec / passiveTotalSec) * 100) : 0;
+      const passiveScore = passiveTotalSec >= 60 ? Math.round((passiveProdSec / passiveTotalSec) * 100) : 0;
 
       // Reconcile Combined
       const totalTimeSec = coreTotalSec + passiveTotalSec;
@@ -218,7 +251,7 @@ export class ReportService {
       const productiveTimeSec = coreProdSec + passiveProdSec;
       const unproductiveTimeSec = coreUnprodSec + passiveUnprodSec;
       const neutralTimeSec = coreNeutralSec + passiveNeutralSec;
-      const productivityScore = totalTimeSec > 0 ? Math.round((productiveTimeSec / totalTimeSec) * 100) : 0;
+      const productivityScore = totalTimeSec >= 60 ? Math.round((productiveTimeSec / totalTimeSec) * 100) : 0;
 
       reportData.push({
         userId: u.id,
@@ -267,9 +300,6 @@ export class ReportService {
 
     const userWhere: any = {
       isActive: true,
-      role: {
-        name: { not: 'ADMIN' },
-      },
     };
     if (userId) userWhere.id = userId;
     if (teamId) userWhere.teamId = teamId;
@@ -342,20 +372,17 @@ export class ReportService {
         const teamRules = allRules.filter((r: any) => r.teamId === u.teamId);
         const globalRules = allRules.filter((r: any) => !r.teamId);
 
-        const resolveCategory = (appName: string, windowTitle: string = '', fallbackCat: string = 'NEUTRAL') => {
-          const text = `${appName} ${windowTitle}`.toLowerCase();
-          if (u.teamId) {
-            const tr = teamRules.find((r: any) => (r.pattern && text.includes(r.pattern.toLowerCase())) || text.includes(r.appName.toLowerCase()));
-            if (tr) return tr.category;
-          }
-          const gr = globalRules.find((r: any) => (r.pattern && text.includes(r.pattern.toLowerCase())) || text.includes(r.appName.toLowerCase()));
-          if (gr) return gr.category;
-          return fallbackCat;
-        };
+        const resolveCategory = (appName: string, windowTitle: string = '', fallbackCat?: string) =>
+          resolveAutonomousCategory(appName, windowTitle, u.teamId, allRules);
 
         const att = allAttendances.find((a) => {
+          if (a.userId !== u.id) return false;
           const aDate = new Date(a.date);
-          return a.userId === u.id && aDate.toISOString().split('T')[0] === dateStr;
+          const aClockIn = a.clockIn ? new Date(a.clockIn) : null;
+          if (aDate.toISOString().split('T')[0] === dateStr) return true;
+          if (aDate >= dateStart && aDate <= dateEnd) return true;
+          if (aClockIn && aClockIn >= dateStart && aClockIn <= dateEnd) return true;
+          return Math.abs(aDate.getTime() - dateStart.getTime()) <= 14 * 3600 * 1000;
         });
 
         const dayEntries = u.timeEntries.filter((e) => {
@@ -373,11 +400,7 @@ export class ReportService {
 
         for (const entry of dayEntries) {
           const start = new Date(entry.startTime);
-          let end = entry.endTime ? new Date(entry.endTime) : null;
-          if (!end) {
-            const isToday = new Date().toDateString() === start.toDateString();
-            end = isToday ? new Date() : new Date(start.getTime() + 8 * 3600 * 1000);
-          }
+          const end = resolveEntryEndTime(entry, u, dateStr);
           let durationSec = Math.max(0, Math.floor((end.getTime() - start.getTime()) / 1000));
           if (durationSec > 8 * 3600) durationSec = 8 * 3600;
 
@@ -429,13 +452,49 @@ export class ReportService {
         const totalIdleSec = coreIdleSec + passiveIdleSec;
         const totalProductiveSec = coreProdSec + passiveProdSec;
         const totalUnproductiveSec = coreUnprodSec + passiveUnprodSec;
-        const score = totalTimeSec > 0 ? Math.round((totalProductiveSec / totalTimeSec) * 100) : 0;
+        const score = totalTimeSec >= 60 ? Math.round((totalProductiveSec / totalTimeSec) * 100) : 0;
 
         let status: 'Present' | 'Weekend' | 'Absent' = 'Absent';
         if (att || totalTimeSec > 0) {
           status = 'Present';
         } else if (isWeekend) {
           status = 'Weekend';
+        }
+
+        const isToday = dateStr === new Date().toISOString().split('T')[0];
+        const lastPing = u.lastDesktopPing ? new Date(u.lastDesktopPing) : null;
+        const isCurrentlyActive = isToday && lastPing && (Date.now() - lastPing.getTime()) < 5 * 60 * 1000;
+
+        let calculatedClockOut: string = '-';
+        if (att && att.clockOut) {
+          calculatedClockOut = formatTimeOnly(new Date(att.clockOut));
+        } else if (isCurrentlyActive) {
+          // Employee is actively working right now! Do not display intermediate interval as clock-out.
+          calculatedClockOut = '-';
+        } else {
+          // Employee is offline, finished working for the day, or looking at a past day
+          let lastActiveTime: Date | null = null;
+
+          if (dayEntries.length > 0) {
+            const lastEntry = dayEntries[dayEntries.length - 1];
+            const end = resolveEntryEndTime(lastEntry, u, dateStr);
+            if (end && end.getTime() > new Date(lastEntry.startTime).getTime()) {
+              lastActiveTime = end;
+            }
+          }
+
+          if (lastPing) {
+            const pingDateStr = lastPing.toISOString().split('T')[0];
+            if (pingDateStr === dateStr) {
+              if (!lastActiveTime || lastPing.getTime() > lastActiveTime.getTime()) {
+                lastActiveTime = lastPing;
+              }
+            }
+          }
+
+          if (lastActiveTime && (totalTimeSec > 0 || att)) {
+            calculatedClockOut = formatTimeOnly(lastActiveTime);
+          }
         }
 
         dailyRows.push({
@@ -448,7 +507,7 @@ export class ReportService {
           teamName: u.team ? u.team.name : 'No Team',
           status,
           clockInTime: att ? formatTimeOnly(new Date(att.clockIn)) : (dayEntries.length > 0 ? formatTimeOnly(new Date(dayEntries[0].startTime)) : '-'),
-          clockOutTime: att && att.clockOut ? formatTimeOnly(new Date(att.clockOut)) : (dayEntries.length > 0 && dayEntries[dayEntries.length - 1].endTime ? formatTimeOnly(new Date(dayEntries[dayEntries.length - 1].endTime!)) : '-'),
+          clockOutTime: calculatedClockOut,
           coreTimeSec: coreTotalSec,
           coreProductiveSec: coreProdSec,
           coreUnproductiveSec: coreUnprodSec,

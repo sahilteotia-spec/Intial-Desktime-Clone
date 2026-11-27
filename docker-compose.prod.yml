@@ -57,6 +57,8 @@ services:
     restart: always
     ports:
       - "80:80"
+    volumes:
+      - /root/updates:/usr/share/nginx/html/updates:ro
     depends_on:
       - server
     networks:

@@ -38,10 +38,10 @@ async function main() {
 
   // 3. Upsert Users
   const adminUser = await prisma.user.upsert({
-    where: { email: 'admin@desktimeclone.com' },
+    where: { email: 'admin@steadyrabbit.in' },
     update: {},
     create: {
-      email: 'admin@desktimeclone.com',
+      email: 'admin@steadyrabbit.in',
       passwordHash: adminPasswordHash,
       firstName: 'System',
       lastName: 'Administrator',

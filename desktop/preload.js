@@ -1,8 +1,10 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
-  syncSession: (token, isClockedIn, role, isManualAction, isOnBreak) =>
-    ipcRenderer.send('session:sync', { token, isClockedIn, role, isManualAction, isOnBreak }),
+  getInitialSession: () => ipcRenderer.sendSync('session:get-initial'),
+  logout: () => ipcRenderer.send('session:logout'),
+  syncSession: (token, isClockedIn, role, isManualAction, isOnBreak, refreshToken, user) =>
+    ipcRenderer.send('session:sync', { token, isClockedIn, role, isManualAction, isOnBreak, refreshToken, user }),
   syncBreak: (isOnBreak) => ipcRenderer.send('break:sync', { isOnBreak }),
   updateTrayInfo: (info) => ipcRenderer.send('tray:update', info),
   onAutoClockIn: (callback) => {
@@ -21,5 +23,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.removeAllListeners('timer:end-break');
     ipcRenderer.on('timer:end-break', callback);
   },
+  onSystemIdleState: (callback) => {
+    ipcRenderer.removeAllListeners('system:idle-state');
+    ipcRenderer.on('system:idle-state', (event, data) => callback(data));
+  },
   showNotification: (title, body) => ipcRenderer.send('notify:show', { title, body }),
+  onTokenRefreshed: (callback) => {
+    ipcRenderer.removeAllListeners('session:token-refreshed');
+    ipcRenderer.on('session:token-refreshed', (event, data) => callback(data));
+  },
+  reloadApp: () => ipcRenderer.send('app:reload'),
 });

@@ -6,6 +6,8 @@ import { AppError } from '../middleware/errorHandler';
 import prisma from '../config/db';
 import redis from '../config/redis';
 import { EmailService } from '../services/email.service';
+import { resolveAutonomousCategory } from '../services/productivityDictionary';
+import fs from 'fs';
 
 const trackSchema = z.object({
   projectId: z.string().optional(),
@@ -148,32 +150,9 @@ export class TimeController {
         },
       });
 
-      // Match rules: Team-specific rule -> Global rule -> Fallback category
-      const resolveCategory = (appName: string, windowTitle: string = '', fallbackCat: string = 'NEUTRAL') => {
-        const text = `${appName} ${windowTitle}`.toLowerCase();
-
-        // 1. Team-specific rule
-        if (teamId) {
-          const teamRule = rules.find((r: any) => r.teamId === teamId && (
-            (r.pattern && text.includes(r.pattern.toLowerCase())) ||
-            text.includes(r.appName.toLowerCase())
-          ));
-          if (teamRule) return teamRule.category;
-        }
-
-        // 2. Global rule
-        const globalRule = rules.find((r: any) => !r.teamId && (
-          (r.pattern && text.includes(r.pattern.toLowerCase())) ||
-          text.includes(r.appName.toLowerCase())
-        ));
-        if (globalRule) return globalRule.category;
-
-        return fallbackCat || 'NEUTRAL';
-      };
-
       const logsToSubmit = body.logs.map((log) => ({
         ...log,
-        category: resolveCategory(log.appName, log.windowTitle, log.category),
+        category: resolveAutonomousCategory(log.appName, log.windowTitle, teamId, rules),
         timeEntryId: activeEntry?.id,
       }));
 
@@ -181,6 +160,25 @@ export class TimeController {
 
       // Keep user state active in Redis on activity submission
       await TimeService.updateActiveState(userId, {});
+
+      // Clear any force kill or crash flags in Redis since the desktop app is actively logging!
+      await redis.del(`user_force_killed:${userId}`);
+      await redis.del(`user_crash:${userId}`);
+
+      // Update lastDesktopPing, desktopStatus, and desktopAppVersion in PostgreSQL
+      const updateData: any = {
+        lastDesktopPing: new Date(),
+        desktopStatus: 'ONLINE',
+        desktopInstalled: true,
+      };
+      const version = req.body?.appVersion || req.headers['x-app-version'];
+      if (version) {
+        updateData.desktopAppVersion = String(version);
+      }
+      prisma.user.update({
+        where: { id: userId },
+        data: updateData,
+      }).catch(() => {});
 
       res.status(200).json({
         status: 'success',
@@ -228,8 +226,34 @@ export class TimeController {
       // Check if screenshots are allowed in settings
       const settings = await prisma.settings.findUnique({ where: { id: 'global' } });
       if (settings && !settings.allowScreenshots) {
+        if (req.file?.path && fs.existsSync(req.file.path)) {
+          fs.unlinkSync(req.file.path);
+        }
         throw new AppError('Screenshots are disabled by administrator settings', 403);
       }
+
+      // Check if screenshots are disabled for this specific user
+      const user = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { screenshotsEnabled: true },
+      });
+      if (user && user.screenshotsEnabled === false) {
+        if (req.file?.path && fs.existsSync(req.file.path)) {
+          fs.unlinkSync(req.file.path);
+        }
+        return res.status(200).json({ status: 'skipped', message: 'Screenshots disabled for this user' });
+      }
+
+      // Prevent burst duplicates: maximum 1 screenshot upload every 60 seconds per employee
+      const cooldownKey = `user_screenshot_rate:${userId}`;
+      const isThrottled = await redis.get(cooldownKey);
+      if (isThrottled) {
+        if (req.file?.path && fs.existsSync(req.file.path)) {
+          fs.unlinkSync(req.file.path);
+        }
+        return res.status(200).json({ status: 'skipped', message: 'Screenshot upload throttled' });
+      }
+      await redis.set(cooldownKey, '1', 'EX', 60);
 
       const activeEntry = await prisma.timeEntry.findFirst({
         where: { userId, endTime: null },
@@ -274,14 +298,25 @@ export class TimeController {
       const today = new Date();
       today.setHours(0, 0, 0, 0);
 
-      const [attendance, settings] = await Promise.all([
+      const [attendance, settings, user] = await Promise.all([
         prisma.attendance.findUnique({
           where: { userId_date: { userId, date: today } },
         }),
         prisma.settings.findUnique({
           where: { id: 'global' },
         }),
+        prisma.user.findUnique({
+          where: { id: userId },
+          select: { desktopStatus: true, lastDesktopPing: true, desktopInstalled: true },
+        }),
       ]);
+
+      const isDesktopActive = Boolean(
+        user?.desktopStatus &&
+        user.desktopStatus !== 'OFFLINE' &&
+        user.lastDesktopPing &&
+        (Date.now() - new Date(user.lastDesktopPing).getTime()) < 3 * 60 * 1000
+      );
 
       const [startH, startM] = (settings?.workStartHour || '09:00').split(':').map(Number);
       const [endH, endM] = (settings?.workEndHour || '20:00').split(':').map(Number);
@@ -365,7 +400,17 @@ export class TimeController {
       let todayCoreSeconds = 0;
       let todayPassiveSeconds = 0;
       for (const entry of todayEntries) {
-        const end = entry.endTime ? entry.endTime.getTime() : Date.now();
+        let end = entry.endTime ? entry.endTime.getTime() : Date.now();
+        if (!entry.endTime && user?.lastDesktopPing) {
+          const pingMs = new Date(user.lastDesktopPing).getTime();
+          const diffMins = (Date.now() - pingMs) / 60000;
+          if (diffMins >= 5) {
+            end = Math.max(entry.startTime.getTime(), pingMs);
+          }
+        }
+        if (end < entry.startTime.getTime()) {
+          end = entry.startTime.getTime();
+        }
         const duration = Math.max(0, Math.floor((end - entry.startTime.getTime()) / 1000));
         if (entry.isIdle) {
           todayIdleSeconds += duration;
@@ -390,6 +435,9 @@ export class TimeController {
       res.status(200).json({
         status: 'success',
         isClockedIn: activeEntry !== null && (attendance ? !attendance.clockOut : false),
+        desktopStatus: user?.desktopStatus || 'OFFLINE',
+        isDesktopActive,
+        lastDesktopPing: user?.lastDesktopPing || null,
         clockInTime: attendance ? attendance.clockIn : null,
         clockOutTime: attendance ? attendance.clockOut : null,
         todayWorkSeconds,
@@ -424,10 +472,24 @@ export class TimeController {
 
   static async getTrackingSettings(req: Request, res: Response, next: NextFunction) {
     try {
+      const userId = req.user?.userId;
+      const user = userId ? await prisma.user.findUnique({
+        where: { id: userId },
+        select: { screenshotsEnabled: true },
+      }) : null;
       const settings = await prisma.settings.findUnique({
         where: { id: 'global' },
       });
-      res.status(200).json({ status: 'success', settings });
+      const allowScreenshots = user?.screenshotsEnabled !== undefined && user?.screenshotsEnabled !== null
+        ? user.screenshotsEnabled
+        : (settings?.allowScreenshots ?? true);
+      res.status(200).json({
+        status: 'success',
+        settings: {
+          ...(settings || {}),
+          allowScreenshots,
+        },
+      });
     } catch (err) {
       next(err);
     }

@@ -1,6 +1,6 @@
 {
   "name": "sr-track",
-  "version": "1.0.0",
+  "version": "1.0.8",
   "description": "Desktop tracking companion agent for Steady Rabbit",
   "main": "main.js",
   "scripts": {
@@ -11,9 +11,18 @@
   "build": {
     "appId": "com.steadyrabbit.srtrack",
     "productName": "SR TRACK",
+    "asarUnpack": [
+      "bin/**"
+    ],
     "directories": {
       "output": "dist"
     },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://steadyrabbit.duckdns.org/updates/"
+      }
+    ],
     "win": {
       "icon": "assets/icon.ico",
       "target": [
@@ -28,7 +37,7 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "SR TRACK",
-      "artifactName": "SR TRACK.exe"
+      "artifactName": "SR-TRACK-Setup.exe"
     }
   },
   "author": "Steady Rabbit",
@@ -36,5 +45,8 @@
   "devDependencies": {
     "electron": "^31.0.0",
     "electron-builder": "^24.13.3"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

@@ -5,6 +5,7 @@ import redis from '../config/redis';
 import { AuthService } from '../services/auth.service';
 import { TimeService } from '../services/time.service';
 import { AppError } from '../middleware/errorHandler';
+import { getSmartCategory } from '../services/productivityDictionary';
 
 // Schemas
 const createUserSchema = z.object({
@@ -59,7 +60,7 @@ const settingsSchema = z.object({
 });
 
 interface ComplianceResult {
-  code: 'ONLINE' | 'IDLE' | 'APP_STOPPED' | 'APP_TERMINATED' | 'APP_CRASHED' | 'ON_BREAK' | 'APP_MISSING' | 'NEVER_INSTALLED' | 'OFF_DUTY';
+  code: 'ONLINE' | 'IDLE' | 'APP_STOPPED' | 'APP_TERMINATED' | 'APP_CRASHED' | 'ON_BREAK' | 'APP_MISSING' | 'NEVER_INSTALLED' | 'OFF_DUTY' | 'ADMIN_ACTIVE' | 'ADMIN_EXEMPT';
   label: string;
   severity: 'success' | 'warning' | 'danger' | 'neutral';
   detail: string;
@@ -110,24 +111,12 @@ function getZonedTimeDetails(date: Date, timeZone: string = 'Asia/Kolkata') {
   }
 }
 
-function calculateAppCompliance(user: any, settings: any, live?: any, crashData?: any): ComplianceResult {
+function calculateAppCompliance(user: any, settings: any, live?: any, crashData?: any, forceKilledData?: any): ComplianceResult {
   const now = new Date();
   const lastPing = user.lastDesktopPing ? new Date(user.lastDesktopPing) : null;
   const tz = settings?.timezone || 'Asia/Kolkata';
   const nowZoned = getZonedTimeDetails(now, tz);
   const pingZoned = lastPing ? getZonedTimeDetails(lastPing, tz) : null;
-
-  if (crashData) {
-    const crashTime = crashData.timestamp
-      ? new Date(crashData.timestamp).toLocaleTimeString('en-US', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: true })
-      : 'recently';
-    return {
-      code: 'APP_CRASHED',
-      label: `⚠️ App Crash at ${crashTime}`,
-      severity: 'danger',
-      detail: `App encountered an error: ${crashData.reason || 'Unexpected crash'}`,
-    };
-  }
 
   // Strict Weekend Pause: Completely Off-Duty on Saturdays & Sundays
   if (nowZoned.isWeekend) {
@@ -139,15 +128,7 @@ function calculateAppCompliance(user: any, settings: any, live?: any, crashData?
     };
   }
 
-  if (live && (live.status === 'BREAK' || live.breakActive)) {
-    return {
-      code: 'ON_BREAK',
-      label: '☕ On Break (30m)',
-      severity: 'warning',
-      detail: 'Employee is on private scheduled break',
-    };
-  }
-
+  // If user never connected the desktop tracker:
   if (!user.desktopInstalled && !lastPing) {
     return {
       code: 'NEVER_INSTALLED',
@@ -157,7 +138,43 @@ function calculateAppCompliance(user: any, settings: any, live?: any, crashData?
     };
   }
 
-  if (live && live.status === 'TRACKING') {
+  if (!lastPing) {
+    return {
+      code: 'NEVER_INSTALLED',
+      label: 'Never Installed',
+      severity: 'warning',
+      detail: 'No desktop connection recorded',
+    };
+  }
+
+  const diffMinutes = Math.floor((now.getTime() - lastPing.getTime()) / (1000 * 60));
+  const isToday = pingZoned ? (nowZoned.dateKey === pingZoned.dateKey) : false;
+
+  // 1. Actively Online & Pinging (diffMinutes < 3):
+  // The desktop agent sends heartbeats/logs every 60-90s. If it pinged in the last 3 minutes, it is running and online!
+  const isCurrentlyOnline = diffMinutes < 3 && user.desktopStatus !== 'OFFLINE';
+
+  if (isCurrentlyOnline) {
+    const isOnBreak = live && (live.status === 'BREAK' || live.breakActive);
+    if (isOnBreak) {
+      return {
+        code: 'ON_BREAK',
+        label: '☕ On Break (30m)',
+        severity: 'warning',
+        detail: 'Employee is on private scheduled break',
+      };
+    }
+    const isIdle = live?.status === 'IDLE';
+    return {
+      code: isIdle ? 'IDLE' : 'ONLINE',
+      label: isIdle ? 'Away / Idle' : 'Online & Tracking',
+      severity: 'success',
+      detail: 'Connected right now',
+    };
+  }
+
+  // 2. Active Live Tracking from streaming socket
+  if (live && live.status === 'TRACKING' && diffMinutes < 5) {
     return {
       code: 'ONLINE',
       label: 'Connected & Tracking',
@@ -166,7 +183,16 @@ function calculateAppCompliance(user: any, settings: any, live?: any, crashData?
     };
   }
 
-  if (live && live.status === 'IDLE') {
+  if (live && (live.status === 'BREAK' || live.breakActive) && diffMinutes < 15) {
+    return {
+      code: 'ON_BREAK',
+      label: '☕ On Break (30m)',
+      severity: 'warning',
+      detail: 'Employee is on private scheduled break',
+    };
+  }
+
+  if (live && live.status === 'IDLE' && diffMinutes < 5) {
     if (!live.clockInTime) {
       return {
         code: 'OFF_DUTY',
@@ -183,27 +209,47 @@ function calculateAppCompliance(user: any, settings: any, live?: any, crashData?
     };
   }
 
-  if (!lastPing) {
-    return {
-      code: 'NEVER_INSTALLED',
-      label: 'Never Installed',
-      severity: 'warning',
-      detail: 'No desktop connection recorded',
-    };
+  // 3. Force-Killed Alert (only if recorded AND not subsequently recovered)
+  if (forceKilledData) {
+    const killTimeMs = forceKilledData.closedAt ? new Date(forceKilledData.closedAt).getTime() : 0;
+    const recoveredAfterKill = lastPing && lastPing.getTime() > (killTimeMs + 5000);
+    if (!recoveredAfterKill) {
+      const killedTime = forceKilledData.closedAt
+        ? new Date(forceKilledData.closedAt).toLocaleTimeString('en-US', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: true })
+        : (pingZoned?.formattedTime || 'recently');
+      return {
+        code: 'APP_TERMINATED',
+        label: `🚨 Force Killed at ${killedTime}`,
+        severity: 'danger',
+        detail: `App was abruptly killed while active (${forceKilledData.appName || 'SR TRACK'})`,
+      };
+    }
   }
 
-  const diffMinutes = Math.floor((now.getTime() - lastPing.getTime()) / (1000 * 60));
-  const isToday = pingZoned ? (nowZoned.dateKey === pingZoned.dateKey) : false;
+  // 4. Check if there is an unresolved app crash (only if not recovered)
+  if (crashData) {
+    const crashTimeMs = crashData.timestamp ? new Date(crashData.timestamp).getTime() : 0;
+    const recoveredAfterCrash = lastPing && lastPing.getTime() > (crashTimeMs + 5000);
+    if (!recoveredAfterCrash) {
+      const crashTime = crashData.timestamp
+        ? new Date(crashData.timestamp).toLocaleTimeString('en-US', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: true })
+        : 'recently';
+      return {
+        code: 'APP_CRASHED',
+        label: `⚠️ App Crash at ${crashTime}`,
+        severity: 'danger',
+        detail: `App encountered an error: ${crashData.reason || crashData.error || 'Unexpected crash'}`,
+      };
+    }
+  }
 
-  // If live heartbeat is streaming and client has not disconnected
-  const isCurrentlyOnline = live && live.status !== 'OFFLINE' && user.desktopStatus !== 'OFFLINE' && diffMinutes < 1;
-
-  if (isCurrentlyOnline) {
+  // If user explicitly logged out of their installed desktop tracker:
+  if (user.desktopStatus === 'OFFLINE') {
     return {
-      code: live.status === 'IDLE' ? 'IDLE' : 'ONLINE',
-      label: live.status === 'IDLE' ? 'Away / Idle' : 'Online & Tracking',
-      severity: 'success',
-      detail: 'Connected right now',
+      code: 'APP_STOPPED',
+      label: 'Offline (Logged Out)',
+      severity: 'neutral',
+      detail: 'Employee signed out of the desktop tracker',
     };
   }
 
@@ -217,22 +263,26 @@ function calculateAppCompliance(user: any, settings: any, live?: any, crashData?
     ? (currentHours >= workStart && currentHours <= workEnd)
     : (currentHours >= workStart || currentHours <= workEnd);
 
+  // If outside core shift hours (e.g. passive evening/night time or early morning), employees are off-duty.
+  if (!isWorkHours) {
+    const shiftStart = settings?.workStartHour || '09:00';
+    const shiftEnd = settings?.workEndHour || '18:00';
+    return {
+      code: 'OFF_DUTY',
+      label: 'Off-Duty (Passive Hours)',
+      severity: 'neutral',
+      detail: `Core shift is ${shiftStart} - ${shiftEnd}. Last active ${pingZoned?.formattedTime || 'recently'}`,
+    };
+  }
+
+  // Inside Core Shift Hours (09:00 - 20:00), but offline for >= 3 minutes:
   if (isToday) {
-    if (isWorkHours) {
-      return {
-        code: 'APP_TERMINATED',
-        label: `🚨 Force Killed at ${pingZoned?.formattedTime || 'recently'}`,
-        severity: 'danger',
-        detail: `App was terminated during working hours (offline for ${diffMinutes}m)`,
-      };
-    } else {
-      return {
-        code: 'OFF_DUTY',
-        label: 'Shift Ended / Off-Duty',
-        severity: 'neutral',
-        detail: `Shift completed at ${pingZoned?.formattedTime || 'recently'}`,
-      };
-    }
+    return {
+      code: 'APP_STOPPED',
+      label: `Offline (${diffMinutes}m ago)`,
+      severity: diffMinutes < 15 ? 'warning' : 'danger',
+      detail: `App not sending heartbeats during work hours (last active ${pingZoned?.formattedTime || 'recently'})`,
+    };
   } else {
     const diffDays = Math.floor((now.getTime() - lastPing.getTime()) / (1000 * 60 * 60 * 24));
     return {
@@ -248,42 +298,95 @@ export class AdminController {
   // --- Employees Management ---
   static async getUsers(req: Request, res: Response, next: NextFunction) {
     try {
-      const [settings, users] = await Promise.all([
-        prisma.settings.findUnique({ where: { id: 'global' } }),
-        prisma.user.findMany({
-          include: {
-            role: true,
-            team: true,
-          },
-          orderBy: { createdAt: 'desc' },
-        }),
-      ]);
+      let users: any[] | null = null;
+      let settings: any = null;
+      try {
+        const cached = await redis.get('cache:db_users_bundle');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          users = parsed.users;
+          settings = parsed.settings;
+        }
+      } catch (e) {}
+
+      if (!users || !settings) {
+        [settings, users] = await Promise.all([
+          prisma.settings.findUnique({ where: { id: 'global' } }),
+          prisma.user.findMany({
+            include: {
+              role: true,
+              team: true,
+            },
+            orderBy: { createdAt: 'desc' },
+          }),
+        ]);
+        try {
+          await redis.set('cache:db_users_bundle', JSON.stringify({ settings, users }), 'EX', 30);
+        } catch (e) {}
+      }
 
       const onlineStates = await TimeService.getOnlineUsers();
       const onlineMap = new Map(onlineStates.map((s) => [s.userId, s]));
 
-      // Query Redis for active crash reports for users
-      const crashDataList = await Promise.all(
-        users.map(async (u) => {
-          try {
-            const raw = await redis.get(`user_crash:${u.id}`);
-            return raw ? JSON.parse(raw) : null;
-          } catch {
-            return null;
-          }
-        })
-      );
+      // Query Redis for active crash and force-kill reports for users
+      const [crashDataList, forceKilledList] = await Promise.all([
+        Promise.all(
+          users.map(async (u) => {
+            try {
+              const raw = await redis.get(`user_crash:${u.id}`);
+              if (!raw) return null;
+              const parsed = JSON.parse(raw);
+              const live = onlineMap.get(u.id);
+              const lastPingMs = u.lastDesktopPing ? new Date(u.lastDesktopPing).getTime() : 0;
+              const crashMs = parsed.timestamp ? new Date(parsed.timestamp).getTime() : 0;
+              if ((live && live.status === 'TRACKING') || (lastPingMs > crashMs + 5000)) {
+                await redis.del(`user_crash:${u.id}`);
+                return null;
+              }
+              return parsed;
+            } catch {
+              return null;
+            }
+          })
+        ),
+        Promise.all(
+          users.map(async (u) => {
+            try {
+              const raw = await redis.get(`user_force_killed:${u.id}`);
+              if (!raw) return null;
+              const parsed = JSON.parse(raw);
+              const live = onlineMap.get(u.id);
+              const lastPingMs = u.lastDesktopPing ? new Date(u.lastDesktopPing).getTime() : 0;
+              const killMs = parsed.closedAt ? new Date(parsed.closedAt).getTime() : 0;
+              // If user has actively reconnected or is tracking after the kill, clean up the flag
+              if ((live && live.status === 'TRACKING') || (lastPingMs > killMs + 5000)) {
+                await redis.del(`user_force_killed:${u.id}`);
+                return null;
+              }
+              return parsed;
+            } catch {
+              return null;
+            }
+          })
+        ),
+      ]);
+
       const crashMap = new Map<string, any>();
+      const forceKilledMap = new Map<string, any>();
       users.forEach((u, idx) => {
         if (crashDataList[idx]) {
           crashMap.set(u.id, crashDataList[idx]);
+        }
+        if (forceKilledList[idx]) {
+          forceKilledMap.set(u.id, forceKilledList[idx]);
         }
       });
 
       const sanitized = users.map((u) => {
         const live = onlineMap.get(u.id);
         const crash = crashMap.get(u.id);
-        const compliance = calculateAppCompliance(u, settings, live, crash);
+        const kill = forceKilledMap.get(u.id);
+        const compliance = calculateAppCompliance(u, settings, live, crash, kill);
         return {
           id: u.id,
           email: u.email,
@@ -298,6 +401,8 @@ export class AdminController {
           mustChangePassword: u.mustChangePassword,
           lastDesktopPing: u.lastDesktopPing,
           desktopInstalled: u.desktopInstalled,
+          desktopAppVersion: u.desktopAppVersion,
+          screenshotsEnabled: (u as any).screenshotsEnabled !== false,
           desktopStatus: live ? live.status : u.desktopStatus,
           desktopClosedAt: u.desktopClosedAt,
           compliance,
@@ -345,6 +450,8 @@ export class AdminController {
         },
       });
 
+      redis.del('cache:db_users_bundle').catch(() => {});
+
       res.status(201).json({ status: 'success', user, tempPassword: initialPassword });
     } catch (err) {
       next(err);
@@ -373,6 +480,8 @@ export class AdminController {
           details: `Updated user details for ${updated.email}`,
         },
       });
+
+      redis.del('cache:db_users_bundle').catch(() => {});
 
       res.status(200).json({ status: 'success', user: updated });
     } catch (err) {
@@ -403,6 +512,8 @@ export class AdminController {
         },
       });
 
+      redis.del('cache:db_users_bundle').catch(() => {});
+
       res.status(200).json({ status: 'success', message: 'User deleted successfully' });
     } catch (err) {
       next(err);
@@ -431,7 +542,41 @@ export class AdminController {
         },
       });
 
+      redis.del('cache:db_users_bundle').catch(() => {});
+
       res.status(200).json({ status: 'success', message: `User account ${isActive ? 'enabled' : 'disabled'} successfully` });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async toggleUserScreenshots(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { id } = req.params;
+      const user = await prisma.user.findUnique({ where: { id } });
+      if (!user) throw new AppError('User not found', 404);
+
+      const current = (user as any).screenshotsEnabled !== false;
+      const screenshotsEnabled = req.body?.screenshotsEnabled !== undefined
+        ? Boolean(req.body.screenshotsEnabled)
+        : !current;
+
+      const updated = await (prisma.user as any).update({
+        where: { id },
+        data: { screenshotsEnabled },
+      });
+
+      await prisma.auditLog.create({
+        data: {
+          userId: req.user!.userId,
+          action: 'UPDATE_USER',
+          details: `Updated screenshots for ${user.email} to ${screenshotsEnabled ? 'ENABLED' : 'DISABLED'}`,
+        },
+      });
+
+      redis.del('cache:db_users_bundle').catch(() => {});
+
+      res.status(200).json({ status: 'success', screenshotsEnabled: updated.screenshotsEnabled });
     } catch (err) {
       next(err);
     }
@@ -663,7 +808,7 @@ export class AdminController {
       const [settings, employees, todayAttendances] = await Promise.all([
         prisma.settings.findUnique({ where: { id: 'global' } }),
         prisma.user.findMany({
-          where: { role: { name: 'EMPLOYEE' } },
+          where: { isActive: true },
           include: { role: true, team: true },
           orderBy: { firstName: 'asc' },
         }),
@@ -676,10 +821,35 @@ export class AdminController {
       const onlineStates = await TimeService.getOnlineUsers();
       const onlineMap = new Map(onlineStates.map((s) => [s.userId, s]));
 
+      const forceKilledList = await Promise.all(
+        employees.map(async (u) => {
+          try {
+            const raw = await redis.get(`user_force_killed:${u.id}`);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            const live = onlineMap.get(u.id);
+            const lastPingMs = u.lastDesktopPing ? new Date(u.lastDesktopPing).getTime() : 0;
+            const killMs = parsed.closedAt ? new Date(parsed.closedAt).getTime() : 0;
+            if ((live && live.status === 'TRACKING') || (lastPingMs > killMs + 5000)) {
+              await redis.del(`user_force_killed:${u.id}`);
+              return null;
+            }
+            return parsed;
+          } catch {
+            return null;
+          }
+        })
+      );
+      const forceKilledMap = new Map<string, any>();
+      employees.forEach((u, idx) => {
+        if (forceKilledList[idx]) forceKilledMap.set(u.id, forceKilledList[idx]);
+      });
+
       const users = employees.map((u) => {
         const live = onlineMap.get(u.id);
         const att = attendanceMap.get(u.id);
-        const comp = calculateAppCompliance(u, settings, live);
+        const kill = forceKilledMap.get(u.id);
+        const comp = calculateAppCompliance(u, settings, live, undefined, kill);
 
         return {
           userId: u.id,
@@ -695,6 +865,8 @@ export class AdminController {
           status: live ? live.status : (comp.code === 'ONLINE' ? 'TRACKING' : comp.code === 'IDLE' ? 'IDLE' : 'OFFLINE'),
           lastHeartbeat: u.lastDesktopPing ? u.lastDesktopPing.toISOString() : u.createdAt.toISOString(),
           desktopInstalled: u.desktopInstalled,
+          desktopAppVersion: u.desktopAppVersion,
+          screenshotsEnabled: (u as any).screenshotsEnabled !== false,
           compliance: comp,
           clockInLatitude: att?.clockInLatitude ?? (live?.clockInLatitude || null),
           clockInLongitude: att?.clockInLongitude ?? (live?.clockInLongitude || null),
@@ -792,11 +964,10 @@ export class AdminController {
       const where: any = { userId: userId as string };
 
       if (date) {
-        const startOfDay = new Date(date as string);
-        startOfDay.setHours(0, 0, 0, 0);
-
-        const endOfDay = new Date(date as string);
-        endOfDay.setHours(23, 59, 59, 999);
+        const [year, month, day] = (date as string).split('-').map(Number);
+        // IST is UTC+5:30. Start of day in IST is 18:30 UTC of previous day
+        const startOfDay = new Date(Date.UTC(year, month - 1, day, 0, 0, 0) - 5.5 * 3600 * 1000);
+        const endOfDay = new Date(startOfDay.getTime() + 24 * 3600 * 1000 - 1);
 
         where.timestamp = {
           gte: startOfDay,
@@ -913,6 +1084,8 @@ export class AdminController {
         });
       }
 
+      redis.del('cache:discovered_apps').catch(() => {});
+
       res.status(200).json({ status: 'success', rule });
     } catch (err) {
       next(err);
@@ -923,6 +1096,7 @@ export class AdminController {
     try {
       const { id } = req.params;
       await (prisma as any).teamProductivityRule.delete({ where: { id } });
+      redis.del('cache:discovered_apps').catch(() => {});
       res.status(200).json({ status: 'success', message: 'Rule deleted' });
     } catch (err) {
       next(err);
@@ -984,7 +1158,72 @@ export class AdminController {
         }
       }
 
+      redis.del('cache:discovered_apps').catch(() => {});
+
       res.status(200).json({ status: 'success', message: 'Preset rules initialized successfully' });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async getDiscoveredApps(req: Request, res: Response, next: NextFunction) {
+    try {
+      try {
+        const cached = await redis.get('cache:discovered_apps');
+        if (cached) {
+          return res.status(200).json({ status: 'success', discovered: JSON.parse(cached) });
+        }
+      } catch (e) {}
+
+      const thirtyDaysAgo = new Date();
+      thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+
+      // Find aggregated apps from ActivityLog
+      const activityGroup = await prisma.activityLog.groupBy({
+        by: ['appName'],
+        _sum: { duration: true },
+        _count: { _all: true },
+        where: {
+          timestamp: { gte: thirtyDaysAgo },
+          appName: { not: '' },
+        },
+        orderBy: {
+          _sum: { duration: 'desc' },
+        },
+        take: 100,
+      });
+
+      // Get existing rules to see which apps have explicit rules
+      const existingRules = await (prisma as any).teamProductivityRule.findMany({
+        select: { appName: true, category: true, teamId: true },
+      });
+
+      const ruleMap = new Map<string, { category: string; teamId: string | null }>();
+      for (const r of existingRules) {
+        ruleMap.set(r.appName.toLowerCase().trim(), { category: r.category, teamId: r.teamId });
+      }
+
+      const discovered = activityGroup.map((item) => {
+        const appName = item.appName;
+        const lower = appName.toLowerCase().trim();
+        const existingRule = ruleMap.get(lower);
+        const smartCat = getSmartCategory(appName);
+
+        return {
+          appName,
+          totalDuration: item._sum.duration || 0,
+          activityCount: item._count._all,
+          hasCustomRule: !!existingRule,
+          currentCategory: existingRule ? existingRule.category : (smartCat || 'PRODUCTIVE'),
+          isSmartDictMatch: !!smartCat,
+        };
+      });
+
+      try {
+        await redis.set('cache:discovered_apps', JSON.stringify(discovered), 'EX', 600);
+      } catch (e) {}
+
+      res.status(200).json({ status: 'success', discovered });
     } catch (err) {
       next(err);
     }

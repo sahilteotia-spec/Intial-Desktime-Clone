@@ -8,8 +8,8 @@ import { AppError } from '../middleware/errorHandler';
 
 const ACCESS_TOKEN_SECRET = process.env.JWT_ACCESS_SECRET || 'access_secret';
 const REFRESH_TOKEN_SECRET = process.env.JWT_REFRESH_SECRET || 'refresh_secret';
-const ACCESS_TOKEN_EXPIRY = '15m';
-const REFRESH_TOKEN_EXPIRY_DAYS = 7;
+const ACCESS_TOKEN_EXPIRY = '2h';
+const REFRESH_TOKEN_EXPIRY_DAYS = 30;
 
 export interface TokenPayload {
   userId: string;
@@ -97,16 +97,32 @@ export class AuthService {
         if (storedToken) {
           await prisma.refreshToken.delete({ where: { id: storedToken.id } });
         }
+        // If this token was rotated by another tab/client, verify user is valid and active
+        const user = await prisma.user.findUnique({
+          where: { id: decoded.userId },
+        });
+        if (user && user.isActive) {
+          return decoded.userId;
+        }
         throw new AppError('Refresh token expired or invalid', 401);
       }
 
       return decoded.userId;
-    } catch (err) {
+    } catch (err: any) {
+      if (err instanceof AppError) throw err;
       throw new AppError('Invalid refresh token', 401);
     }
   }
 
   static async rotateRefreshToken(oldToken: string): Promise<{ accessToken: string; refreshToken: string; userId: string }> {
+    // Check if this token was already rotated recently within a 5-minute grace window (handles multi-client & tab race conditions)
+    try {
+      const cached = await redis.get(`rotated_token:${oldToken}`);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch (e) {}
+
     const userId = await this.verifyRefreshToken(oldToken);
 
     // Get user
@@ -119,7 +135,7 @@ export class AuthService {
       throw new AppError('User not found or disabled', 401);
     }
 
-    // Delete old refresh token
+    // Delete old refresh token if it exists in DB
     await prisma.refreshToken.deleteMany({
       where: { token: oldToken },
     });
@@ -127,8 +143,15 @@ export class AuthService {
     // Generate new tokens
     const accessToken = this.generateAccessToken(user);
     const refreshToken = await this.generateRefreshToken(user.id);
+    const result = { accessToken, refreshToken, userId: user.id };
 
-    return { accessToken, refreshToken, userId: user.id };
+    // Cache the rotated result in Redis for 24 hours to satisfy concurrent companion calls and multiple devices/tabs
+    try {
+      await redis.set(`rotated_token:${oldToken}`, JSON.stringify(result), 'EX', 86400);
+      await redis.del(`user_force_killed:${userId}`);
+    } catch (e) {}
+
+    return result;
   }
 
   static async logout(refreshToken: string) {
@@ -136,6 +159,30 @@ export class AuthService {
       await prisma.refreshToken.deleteMany({
         where: { token: refreshToken },
       });
+      try {
+        const decoded: any = jwt.decode(refreshToken);
+        if (decoded?.userId) {
+          const now = new Date();
+          await prisma.user.update({
+            where: { id: decoded.userId },
+            data: { 
+              desktopStatus: 'OFFLINE',
+              desktopClosedAt: now,
+            },
+          });
+          await prisma.timeEntry.updateMany({
+            where: {
+              userId: decoded.userId,
+              endTime: null,
+            },
+            data: {
+              endTime: now,
+            },
+          });
+          await redis.del(`active_user:${decoded.userId}`);
+          await redis.del(`user_force_killed:${decoded.userId}`);
+        }
+      } catch (e) {}
     }
   }
 }

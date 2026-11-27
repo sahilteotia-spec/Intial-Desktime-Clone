@@ -31,6 +31,7 @@ function App() {
                 <Route path="/" element={<Navigate to="/dashboard" replace />} />
                 <Route path="/dashboard" element={<Dashboard />} />
                 <Route path="/reports" element={<Reports />} />
+                <Route path="/my-dashboard" element={<Dashboard personalView={true} />} />
                 
                 {/* Admin Only Routes */}
                 <Route path="/employees" element={<Employees />} />

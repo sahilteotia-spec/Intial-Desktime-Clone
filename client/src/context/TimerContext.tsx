@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef, type ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, type ReactNode } from 'react';
 import { useAuth } from './AuthContext';
 import { useSocket } from './SocketContext';
 import toast from 'react-hot-toast';
@@ -9,6 +9,9 @@ export interface ProjectTask {
 }
 
 interface TimerContextType {
+  isDesktopApp: boolean;
+  isDesktopActive: boolean;
+  desktopStatus: string;
   isClockedIn: boolean;
   isIdle: boolean;
   isOnBreak: boolean;
@@ -43,6 +46,10 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     console.log("⏱️ TimerProvider MOUNTED");
     return () => console.log("⏱️ TimerProvider UNMOUNTED");
   }, []);
+
+  const isDesktopApp = typeof window !== 'undefined' && !!(window as any).electronAPI;
+  const [desktopStatus, setDesktopStatus] = useState<string>('OFFLINE');
+  const [isDesktopActive, setIsDesktopActive] = useState<boolean>(false);
 
   // Core States
   const [isClockedIn, setIsClockedIn] = useState(false);
@@ -106,18 +113,111 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     return () => clearInterval(interval);
   }, [isOnBreak]);
 
+  // Synchronous day boundary check: instantly zero out counters if date changed without waiting for server response
+  const checkDayBoundary = useCallback(() => {
+    const todayDate = new Date().toDateString();
+    if (activeTrackingDateRef.current !== todayDate) {
+      console.log(`⏱️ Day rollover detected (${activeTrackingDateRef.current} -> ${todayDate}). Instant 0ms counter reset.`);
+      activeTrackingDateRef.current = todayDate;
+      setWorkSeconds(0);
+      setCoreSeconds(0);
+      setPassiveSeconds(0);
+      setIdleSeconds(0);
+      const isDesktopApp = typeof window !== 'undefined' && !!(window as any).electronAPI;
+      const day = new Date().getDay();
+      const isWeekend = day === 0 || day === 6;
+      const wasManuallyPaused = localStorage.getItem(`desktime_user_paused_${user?.id}`) === todayDate;
+      setIsClockedIn(isDesktopApp && !isWeekend && !wasManuallyPaused);
+      setIsOnBreak(false);
+      setBreakSecondsLeft(0);
+      localStorage.removeItem('desktime_break_until');
+    }
+  }, [user]);
+
+  // Synchronize with server DB status to guarantee today's work hours match actual calendar day
+  const fetchServerStatus = useCallback(async () => {
+    checkDayBoundary();
+    try {
+      const res = await fetchWithAuth('/api/time/status');
+      if (res.ok) {
+        const data = await res.json();
+        if (data.desktopStatus) setDesktopStatus(data.desktopStatus);
+        if (data.isDesktopActive !== undefined) setIsDesktopActive(data.isDesktopActive);
+
+        // In web browser (!isDesktopApp), isClockedIn strictly mirrors whether the desktop app is active!
+        if (!isDesktopApp) {
+          setIsClockedIn(Boolean(data.isClockedIn && data.isDesktopActive));
+        } else {
+          setIsClockedIn(data.isClockedIn);
+        }
+
+        if (data.todayWorkSeconds !== undefined && data.todayIdleSeconds !== undefined) {
+          setWorkSeconds(data.todayWorkSeconds);
+          setIdleSeconds(data.todayIdleSeconds);
+        }
+
+        if (data.todayCoreSeconds !== undefined) {
+          setCoreSeconds(data.todayCoreSeconds);
+        }
+        if (data.todayPassiveSeconds !== undefined) {
+          setPassiveSeconds(data.todayPassiveSeconds);
+        }
+
+        if (data.trackingState) {
+          if (data.trackingState.project) {
+            setCurrentProject({ id: data.trackingState.project.id, name: data.trackingState.project.name });
+          }
+          if (data.trackingState.task) {
+            setCurrentTask({ id: data.trackingState.task.id, name: data.trackingState.task.name });
+          }
+        }
+      }
+    } catch (err) {
+      console.error("⏱️ Failed to sync timer state with server database", err);
+    }
+  }, [checkDayBoundary, fetchWithAuth]);
+
   // Synchronize session details with native Electron agent if running inside Electron wrapper
   useEffect(() => {
     if (typeof window !== 'undefined' && (window as any).electronAPI) {
       const electronAPI = (window as any).electronAPI;
+      const storedRefreshToken = localStorage.getItem('desktime_refresh_token') || undefined;
 
-      // If user is ADMIN, supervisor mode: don't track attendance or screens
-      if (user?.role === 'ADMIN') {
-        electronAPI.syncSession(accessToken, false, 'ADMIN', false, false);
-        return;
+      electronAPI.syncSession(accessToken, isClockedIn, user?.role || 'EMPLOYEE', false, isOnBreak, storedRefreshToken, user);
+
+      // Listen for hardware OS-level idle events from Electron (across Antigravity, VS Code, all apps!)
+      if (electronAPI.onSystemIdleState) {
+        electronAPI.onSystemIdleState((data: { isIdle: boolean; idleSeconds: number }) => {
+          if (data.isIdle !== isIdleRef.current) {
+            setIsIdle(data.isIdle);
+            isIdleRef.current = data.isIdle;
+            if (data.isIdle) {
+              toast('You went idle due to inactivity', { icon: '⏳' });
+              fetchWithAuth('/api/time/track', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  projectId: currentProject?.id,
+                  taskId: currentTask?.id,
+                  isIdle: true,
+                }),
+              });
+            } else {
+              toast('Active status resumed', { icon: '💼' });
+              lastInputTime.current = Date.now();
+              fetchWithAuth('/api/time/track', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  projectId: currentProject?.id,
+                  taskId: currentTask?.id,
+                  isIdle: false,
+                }),
+              });
+            }
+          }
+        });
       }
-
-      electronAPI.syncSession(accessToken, isClockedIn, user?.role || 'EMPLOYEE', false, isOnBreak);
 
       if (electronAPI.onAutoClockIn) {
         electronAPI.onAutoClockIn(async () => {
@@ -131,12 +231,13 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             console.log('⏸️ [TimerContext] Auto clock-in ignored because user manually paused tracking.');
             return;
           }
-          if (user?.role === 'ADMIN' || isClockedIn || isClockingInRef.current || isOnBreak) return;
-          try {
-            await clockIn();
-          } catch (e) {
-            setIsClockedIn(true);
-          }
+          if (isOnBreak) return;
+          
+          setIsClockedIn(true);
+          setIsIdle(false);
+          isIdleRef.current = false;
+          lastInputTime.current = Date.now();
+          fetchServerStatus();
         });
       }
       if (electronAPI.onAutoClockOut) {
@@ -160,18 +261,12 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         });
       }
     }
-  }, [accessToken, isClockedIn, isOnBreak, user]);
+  }, [accessToken, fetchServerStatus, isClockedIn, isOnBreak, user, currentProject, currentTask]);
 
-  // Sync state with local storage or DB status on mount (Employees only)
+  // Sync state with local storage or DB status on mount
   useEffect(() => {
     if (!user) {
       console.log("⏱️ Restore effect skipped - user is null");
-      return;
-    }
-
-    if (user.role === 'ADMIN') {
-      console.log("⏱️ Admin detected. Personal timer disabled.");
-      setIsClockedIn(false);
       return;
     }
 
@@ -192,10 +287,11 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           const isWeekend = day === 0 || day === 6;
           const wasManuallyPaused = localStorage.getItem(`desktime_user_paused_${user?.id}`) === todayDate;
 
-          // In desktop app on weekdays, auto-attendance resumes immediately at 0ms
+          // In desktop app on weekdays, auto-attendance resumes immediately at 0ms.
+          // In web browser, start as false until fetchServerStatus checks desktop status.
           const restoredClockIn = isDesktopApp
             ? (!isWeekend && !wasManuallyPaused)
-            : (parsed.isClockedIn && isQuickRefresh);
+            : false;
 
           setIsClockedIn(restoredClockIn);
           setWorkSeconds(parsed.workSeconds);
@@ -209,72 +305,25 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           console.log(`⏱️ Previous day state detected (${savedDate} vs ${todayDate}). Initializing counters to 00:00:00.`);
           setWorkSeconds(0);
           setIdleSeconds(0);
-          setIsClockedIn(false);
+          setCoreSeconds(0);
+          setPassiveSeconds(0);
+          const isDesktopApp = typeof window !== 'undefined' && !!(window as any).electronAPI;
+          const day = new Date().getDay();
+          const isWeekend = day === 0 || day === 6;
+          const wasManuallyPaused = localStorage.getItem(`desktime_user_paused_${user?.id}`) === todayDate;
+          setIsClockedIn(isDesktopApp && !isWeekend && !wasManuallyPaused);
         }
       } catch (e) {
         console.error('Failed to restore timer state from local storage', e);
       }
     }
 
-    // Synchronous day boundary check: instantly zero out counters if date changed without waiting for server response
-    const checkDayBoundary = () => {
-      const todayDate = new Date().toDateString();
-      if (activeTrackingDateRef.current !== todayDate) {
-        console.log(`⏱️ Day rollover detected (${activeTrackingDateRef.current} -> ${todayDate}). Instant 0ms counter reset.`);
-        activeTrackingDateRef.current = todayDate;
-        setWorkSeconds(0);
-        setCoreSeconds(0);
-        setPassiveSeconds(0);
-        setIdleSeconds(0);
-        setIsClockedIn(false);
-        setIsOnBreak(false);
-        setBreakSecondsLeft(0);
-        localStorage.removeItem('desktime_break_until');
-      }
-    };
-
-    // Synchronize with server DB status to guarantee today's work hours match actual calendar day
-    const fetchServerStatus = async () => {
-      checkDayBoundary();
-      try {
-        const res = await fetchWithAuth('/api/time/status');
-        if (res.ok) {
-          const data = await res.json();
-          setIsClockedIn(data.isClockedIn);
-
-          if (data.todayWorkSeconds !== undefined && data.todayIdleSeconds !== undefined) {
-            setWorkSeconds(data.todayWorkSeconds);
-            setIdleSeconds(data.todayIdleSeconds);
-          }
-
-          if (data.todayCoreSeconds !== undefined) {
-            setCoreSeconds(data.todayCoreSeconds);
-          }
-          if (data.todayPassiveSeconds !== undefined) {
-            setPassiveSeconds(data.todayPassiveSeconds);
-          }
-
-          if (data.trackingState) {
-            if (data.trackingState.project) {
-              setCurrentProject({ id: data.trackingState.project.id, name: data.trackingState.project.name });
-            }
-            if (data.trackingState.task) {
-              setCurrentTask({ id: data.trackingState.task.id, name: data.trackingState.task.name });
-            }
-          }
-        }
-      } catch (err) {
-        console.error("⏱️ Failed to sync timer state with server database", err);
-      }
-    };
-
     fetchServerStatus();
 
-    // Re-synchronize with server database every 30 seconds and when user switches back to window
+    // Re-synchronize with server database every 10 seconds and when user switches back to window
     const syncInterval = setInterval(() => {
-      checkDayBoundary();
       fetchServerStatus();
-    }, 30000);
+    }, 10000);
 
     const handleFocus = () => {
       checkDayBoundary();
@@ -298,8 +347,9 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   }, [user]);
 
   // Save state regularly (preserve day's hours even when off-duty)
+  // Strictly desktop app! Web browser must not overwrite desktop's state
   useEffect(() => {
-    if (!user) return;
+    if (!user || !isDesktopApp) return;
 
     const stateToSave = {
       isClockedIn,
@@ -346,13 +396,13 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             // Check if employee manually paused today
             const wasManuallyPausedToday = localStorage.getItem(`desktime_user_paused_${user?.id}`) === new Date().toDateString();
 
-            // On weekdays (Monday to Friday), auto-start attendance continuously (Core shift by day, Passive by night)
+            // On weekdays (Monday to Friday), auto-start attendance strictly in the Desktop App
             const now = new Date();
             const day = now.getDay();
             const isWeekend = day === 0 || day === 6;
 
-            if (user?.role !== 'ADMIN' && !isClockedIn && !wasManuallyPausedToday && !isWeekend) {
-              console.log('⚡ [TimerContext] Weekday active, auto-starting attendance...');
+            if (isDesktopApp && !isClockedIn && !wasManuallyPausedToday && !isWeekend) {
+              console.log('⚡ [TimerContext] Weekday active, auto-starting attendance in desktop app...');
               clockIn();
             }
           }
@@ -416,8 +466,12 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     });
   };
 
-  // Clock In
+  // Clock In (Exclusively in Desktop App)
   const clockIn = async () => {
+    if (!isDesktopApp) {
+      toast('Attendance and tracking are recorded exclusively by the SR TRACK desktop app.', { icon: 'ℹ️' });
+      return;
+    }
     if (isClockingInRef.current) return;
     isClockingInRef.current = true;
 
@@ -435,7 +489,8 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
     // Notify Electron that user manually started
     if (typeof window !== 'undefined' && (window as any).electronAPI?.syncSession) {
-      (window as any).electronAPI.syncSession(accessToken, true, user?.role || 'EMPLOYEE', true);
+      const storedRefreshToken = localStorage.getItem('desktime_refresh_token') || undefined;
+      (window as any).electronAPI.syncSession(accessToken, true, user?.role || 'EMPLOYEE', true, false, storedRefreshToken);
     }
 
     try {
@@ -494,7 +549,8 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
     // Notify Electron that user manually paused
     if (typeof window !== 'undefined' && (window as any).electronAPI?.syncSession) {
-      (window as any).electronAPI.syncSession(accessToken, false, user?.role || 'EMPLOYEE', true);
+      const storedRefreshToken = localStorage.getItem('desktime_refresh_token') || undefined;
+      (window as any).electronAPI.syncSession(accessToken, false, user?.role || 'EMPLOYEE', true, false, storedRefreshToken);
     }
 
     try {
@@ -535,8 +591,9 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
     if (typeof window !== 'undefined' && (window as any).electronAPI) {
       const electronAPI = (window as any).electronAPI;
+      const storedRefreshToken = localStorage.getItem('desktime_refresh_token') || undefined;
       electronAPI.syncBreak?.(true);
-      electronAPI.syncSession?.(accessToken, false, user?.role || 'EMPLOYEE', true, true);
+      electronAPI.syncSession?.(accessToken, false, user?.role || 'EMPLOYEE', true, true, storedRefreshToken);
     }
 
     if (socket && socket.connected) {
@@ -565,8 +622,9 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
     if (typeof window !== 'undefined' && (window as any).electronAPI) {
       const electronAPI = (window as any).electronAPI;
+      const storedRefreshToken = localStorage.getItem('desktime_refresh_token') || undefined;
       electronAPI.syncBreak?.(false);
-      electronAPI.syncSession?.(accessToken, true, user?.role || 'EMPLOYEE', true, false);
+      electronAPI.syncSession?.(accessToken, true, user?.role || 'EMPLOYEE', true, false, storedRefreshToken);
       electronAPI.showNotification?.('☕ Steady Rabbit', 'Your 30-minute private break has ended. Work tracking has automatically resumed!');
     }
 
@@ -608,9 +666,9 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   };
 
-  // Listen for user activity
+  // Listen for user activity (Desktop App only)
   useEffect(() => {
-    if (!isClockedIn) return;
+    if (!isDesktopApp || !isClockedIn) return;
 
     const handleActivity = () => {
       lastInputTime.current = Date.now();
@@ -646,17 +704,20 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       window.removeEventListener('keydown', handleActivity);
       window.removeEventListener('click', handleActivity);
     };
-  }, [isClockedIn, currentProject, currentTask]);
+  }, [isDesktopApp, isClockedIn, currentProject, currentTask]);
 
   // Main Tracking Interval (1 second ticks)
+  // Strictly Desktop App! Web browsers are live mirrors / viewers only.
   useEffect(() => {
-    if (!isClockedIn || user?.role === 'ADMIN' || isOnBreak) return;
+    if (!isDesktopApp || !isClockedIn || isOnBreak) return;
 
     const timer = setInterval(() => {
-      console.log(`⏱️ Tick: workSeconds=${workSeconds}, idleSeconds=${idleSeconds}, isIdle=${isIdleRef.current}`);
+      const isInsideElectron = typeof window !== 'undefined' && !!(window as any).electronAPI;
       const timeSinceLastInput = (Date.now() - lastInputTime.current) / 1000;
 
-      if (timeSinceLastInput >= idleThreshold && !isIdleRef.current) {
+      // Only trigger idle from browser DOM inactivity if NOT running inside Electron agent!
+      // In Electron, the OS-level powerMonitor handles system-wide hardware idle state across all apps (Antigravity, VS Code, etc.)
+      if (!isInsideElectron && timeSinceLastInput >= idleThreshold && !isIdleRef.current) {
         setIsIdle(true);
         isIdleRef.current = true;
         toast('You went idle due to inactivity', { icon: '⏳' });
@@ -714,23 +775,25 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         });
       }
 
-      if (socket && socket.connected) {
+      if (socket && socket.connected && isDesktopApp) {
         socket.emit('heartbeat', {
           userId: user?.id,
           status: isIdleRef.current ? 'IDLE' : 'TRACKING',
           currentProject,
           currentTask,
           currentEntryId: activeEntryId,
+          isDesktopApp: true,
         });
       }
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [isClockedIn, isOnBreak, currentProject, currentTask, activeEntryId, idleThreshold, trackingInterval, socket, user]);
+  }, [isDesktopApp, isClockedIn, isOnBreak, currentProject, currentTask, activeEntryId, idleThreshold, trackingInterval, socket, user]);
 
-  // Continuous Desktop Presence Heartbeat (every 15s) so the admin knows the desktop app is active, even when paused or on break
+  // Continuous Desktop Presence Heartbeat (every 15s)
+  // Strictly Desktop App! Web browsers never emit desktop presence.
   useEffect(() => {
-    if (!user || user.role === 'ADMIN' || !socket) return;
+    if (!user || !socket || !isDesktopApp) return;
 
     const emitPresence = () => {
       if (socket.connected) {
@@ -741,6 +804,7 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           currentProject,
           currentTask,
           currentEntryId: activeEntryId,
+          isDesktopApp: true,
         });
       }
     };
@@ -748,11 +812,14 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     emitPresence();
     const interval = setInterval(emitPresence, 15000);
     return () => clearInterval(interval);
-  }, [user, socket, isClockedIn, isIdle, isOnBreak, currentProject, currentTask, activeEntryId]);
+  }, [user, socket, isDesktopApp, isClockedIn, isIdle, isOnBreak, currentProject, currentTask, activeEntryId]);
 
   return (
     <TimerContext.Provider
       value={{
+        isDesktopApp,
+        isDesktopActive,
+        desktopStatus,
         isClockedIn,
         isIdle,
         isOnBreak,

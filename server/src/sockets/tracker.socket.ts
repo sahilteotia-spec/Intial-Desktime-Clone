@@ -1,5 +1,6 @@
 import { Server, Socket } from 'socket.io';
 import { TimeService } from '../services/time.service';
+import { EmailService } from '../services/email.service';
 import redis from '../config/redis';
 import prisma from '../config/db';
 
@@ -27,7 +28,12 @@ export const initSocketHandler = (io: Server) => {
       currentProject: { id: string; name: string } | null;
       currentTask: { id: string; name: string } | null;
       currentEntryId: string | null;
+      isDesktopApp?: boolean;
     }) => {
+      // Strictly ignore tracking heartbeats from web browser tabs! Desktop app is exclusive source of truth.
+      if (!data.isDesktopApp) {
+        return;
+      }
       socketToUserMap.set(socket.id, data.userId);
 
       // Update their status in Redis (extends TTL)
@@ -72,36 +78,27 @@ export const initSocketHandler = (io: Server) => {
           // No more active sockets for user, mark offline in Redis cache
           const key = `active_user:${userId}`;
           const raw = await redis.get(key);
+          let wasActivelyTracking = false;
+          let currentAppName = 'SR TRACK';
+
           if (raw) {
             const state = JSON.parse(raw);
+            wasActivelyTracking = state.status === 'TRACKING' || state.status === 'IDLE';
+            currentAppName = state.currentProject?.name || state.currentTask?.name || currentAppName;
             state.status = 'OFFLINE';
             state.lastHeartbeat = new Date().toISOString();
             // Cache as OFFLINE for a short while, then let it expire
             await redis.set(key, JSON.stringify(state), 'EX', 10);
           }
 
-          // Persist app disconnect to database
-          const closedAt = new Date();
-          prisma.user.update({
-            where: { id: userId },
-            data: {
-              desktopStatus: 'OFFLINE',
-              desktopClosedAt: closedAt,
-            },
-          }).catch(() => {});
+          // Update active state in Redis
+          if (raw) {
+            const state = JSON.parse(raw);
+            state.lastHeartbeat = new Date().toISOString();
+            await redis.set(key, JSON.stringify(state), 'EX', 30);
+          }
 
-          // Auto-close any active time entry so phantom hours are not accumulated while app is closed
-          prisma.timeEntry.updateMany({
-            where: {
-              userId,
-              endTime: null,
-            },
-            data: {
-              endTime: closedAt,
-            },
-          }).catch(() => {});
-
-          // Push updated offline state to admins
+          // Push updated state to admins
           const activeUsers = await TimeService.getOnlineUsers();
           io.to('admins').emit('active_users_update', activeUsers);
         }

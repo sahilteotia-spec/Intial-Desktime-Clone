@@ -14,6 +14,7 @@ router.post('/users', AdminController.createUser);
 router.put('/users/:id', AdminController.updateUser);
 router.delete('/users/:id', AdminController.deleteUser);
 router.patch('/users/:id/status', AdminController.toggleUserStatus);
+router.patch('/users/:id/screenshots', AdminController.toggleUserScreenshots);
 router.post('/users/:id/reset-password', AdminController.resetUserPassword);
 
 // Teams
@@ -52,6 +53,7 @@ router.get('/roles', AdminController.getRoles);
 
 // Productivity Rules
 router.get('/productivity-rules', AdminController.getProductivityRules);
+router.get('/productivity-rules/discovered', AdminController.getDiscoveredApps);
 router.post('/productivity-rules', AdminController.createProductivityRule);
 router.delete('/productivity-rules/:id', AdminController.deleteProductivityRule);
 router.post('/productivity-rules/seed-presets', AdminController.seedPresetRules);

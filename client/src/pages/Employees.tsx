@@ -14,6 +14,7 @@ import {
   Check,
   X,
   Camera,
+  CameraOff,
   Clock,
   Copy,
   Sparkles,
@@ -23,6 +24,7 @@ import {
   Laptop,
   Wifi,
   WifiOff,
+  MoreVertical,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -39,10 +41,12 @@ interface Employee {
   avatarUrl: string | null;
   mustChangePassword?: boolean;
   desktopInstalled?: boolean;
+  desktopAppVersion?: string | null;
+  screenshotsEnabled?: boolean;
   lastDesktopPing?: string | null;
   desktopStatus?: string | null;
   compliance?: {
-    code: 'ONLINE' | 'IDLE' | 'APP_STOPPED' | 'APP_TERMINATED' | 'APP_CRASHED' | 'ON_BREAK' | 'APP_MISSING' | 'NEVER_INSTALLED' | 'OFF_DUTY';
+    code: 'ONLINE' | 'IDLE' | 'APP_STOPPED' | 'APP_TERMINATED' | 'APP_CRASHED' | 'ON_BREAK' | 'APP_MISSING' | 'NEVER_INSTALLED' | 'OFF_DUTY' | 'ADMIN_ACTIVE' | 'ADMIN_EXEMPT';
     label: string;
     severity: 'success' | 'warning' | 'danger' | 'neutral';
     detail: string;
@@ -82,8 +86,17 @@ export const Employees: React.FC = () => {
   const [isPasswordOpen, setIsPasswordOpen] = useState(false);
   const [isScreenshotsOpen, setIsScreenshotsOpen] = useState(false);
   const [selectedEmpForScreenshots, setSelectedEmpForScreenshots] = useState<Employee | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [screenshots, setScreenshots] = useState<{ id: string; imageUrl: string; appName?: string | null; isBlurred: boolean; timestamp: string }[]>([]);
-  const [screenshotDate, setScreenshotDate] = useState(new Date().toISOString().split('T')[0]);
+
+  const getTodayLocalDate = (d = new Date()) => {
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  const [screenshotDate, setScreenshotDate] = useState(getTodayLocalDate());
   const [isLoadingScreenshots, setIsLoadingScreenshots] = useState(false);
   const [activeLightboxImage, setActiveLightboxImage] = useState<{ url: string; isBlurred: boolean; appName?: string | null; timestamp?: string } | null>(null);
 
@@ -136,31 +149,41 @@ export const Employees: React.FC = () => {
     return pass;
   };
 
-  const fetchEmployeesData = async () => {
+  const fetchEmployeesData = async (retryCount = 0) => {
     setIsLoading(true);
     try {
       const [usersRes, rolesRes, teamsRes] = await Promise.all([
-        fetchWithAuth('/api/admin/users'),
-        fetchWithAuth('/api/admin/roles'),
-        fetchWithAuth('/api/admin/teams'),
+        fetchWithAuth('/api/admin/users').catch(() => null),
+        fetchWithAuth('/api/admin/roles').catch(() => null),
+        fetchWithAuth('/api/admin/teams').catch(() => null),
       ]);
 
-      if (usersRes.ok) {
+      let loadedUsers = false;
+      if (usersRes && usersRes.ok) {
         const data = await usersRes.json();
-        setEmployees(data.users);
+        if (data.users) {
+          setEmployees(data.users);
+          loadedUsers = true;
+        }
       }
-      if (rolesRes.ok) {
+      if (rolesRes && rolesRes.ok) {
         const data = await rolesRes.json();
-        setRoles(data.roles);
-        if (data.roles.length > 0) setRoleId(data.roles[0].id);
+        setRoles(data.roles || []);
+        if (data.roles && data.roles.length > 0) setRoleId(data.roles[0].id);
       }
-      if (teamsRes.ok) {
+      if (teamsRes && teamsRes.ok) {
         const data = await teamsRes.json();
-        setTeams(data.teams);
+        setTeams(data.teams || []);
+      }
+
+      if (!loadedUsers && retryCount === 0) {
+        setTimeout(() => fetchEmployeesData(1), 1200);
       }
     } catch (err) {
       console.error('Error fetching employee list', err);
-      toast.error('Failed to load lists');
+      if (retryCount === 0) {
+        setTimeout(() => fetchEmployeesData(1), 1200);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -321,6 +344,27 @@ export const Employees: React.FC = () => {
     }
   };
 
+  const toggleScreenshots = async (emp: Employee) => {
+    try {
+      const res = await fetchWithAuth(`/api/admin/users/${emp.id}/screenshots`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ screenshotsEnabled: !(emp.screenshotsEnabled !== false) }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setEmployees((prev) =>
+          prev.map((e) => (e.id === emp.id ? { ...e, screenshotsEnabled: data.screenshotsEnabled } : e))
+        );
+        toast.success(`Screenshots ${data.screenshotsEnabled ? 'enabled' : 'disabled'} for ${emp.firstName}`);
+      } else {
+        toast.error('Failed to toggle screenshot setting');
+      }
+    } catch (err) {
+      toast.error('Network error updating screenshot setting');
+    }
+  };
+
   const filteredEmployees = employees.filter((emp) =>
     `${emp.firstName} ${emp.lastName} ${emp.email}`
       .toLowerCase()
@@ -421,30 +465,32 @@ export const Employees: React.FC = () => {
                     <td className="px-6 py-4">
                       {emp.compliance ? (
                         <div className="flex flex-col gap-0.5">
-                          {emp.compliance.severity === 'danger' && (
-                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-500/20">
-                              <ShieldAlert className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
-                              {emp.compliance.label}
-                            </span>
-                          )}
-                          {emp.compliance.severity === 'warning' && (
-                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400 border border-amber-500/20">
-                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                              {emp.compliance.label}
-                            </span>
-                          )}
-                          {emp.compliance.severity === 'success' && (
-                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-500/20">
-                              <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                              {emp.compliance.label}
-                            </span>
-                          )}
-                          {emp.compliance.severity === 'neutral' && (
-                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300">
-                              <Laptop className="w-3.5 h-3.5 text-gray-500 dark:text-zinc-400" />
-                              {emp.compliance.label}
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {emp.compliance.severity === 'danger' && (
+                              <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-500/20">
+                                <ShieldAlert className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                                {emp.compliance.label}
+                              </span>
+                            )}
+                            {emp.compliance.severity === 'warning' && (
+                              <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400 border border-amber-500/20">
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                                {emp.compliance.label}
+                              </span>
+                            )}
+                            {emp.compliance.severity === 'success' && (
+                              <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-500/20">
+                                <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                                {emp.compliance.label}
+                              </span>
+                            )}
+                            {emp.compliance.severity === 'neutral' && (
+                              <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300">
+                                <Laptop className="w-3.5 h-3.5 text-gray-500 dark:text-zinc-400" />
+                                {emp.compliance.label}
+                              </span>
+                            )}
+                          </div>
                           <span className="text-[10px] text-gray-400 dark:text-zinc-500 truncate max-w-[180px]">
                             {emp.compliance.detail}
                           </span>
@@ -470,41 +516,104 @@ export const Employees: React.FC = () => {
                       {new Date(emp.createdAt).toLocaleDateString()}
                     </td>
                     <td className="px-6 py-4 text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          onClick={() => {
-                            setSelectedEmpForScreenshots(emp);
-                            setIsScreenshotsOpen(true);
-                          }}
-                          className="p-2 text-gray-400 hover:text-desktime-green rounded-lg hover:bg-gray-50 dark:hover:bg-zinc-800 transition-all cursor-pointer"
-                          title="View Desktop Screenshots"
-                        >
-                          <Camera className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => {
-                            setActiveEmp(emp);
-                            setIsPasswordOpen(true);
-                          }}
-                          className="p-2 text-gray-400 hover:text-amber-500 rounded-lg hover:bg-gray-50 dark:hover:bg-zinc-800 transition-all cursor-pointer"
-                          title="Reset Password"
-                        >
-                          <Key className="w-4 h-4" />
-                        </button>
+                      <div className="flex items-center justify-end gap-1 relative">
                         <button
                           onClick={() => handleEditOpen(emp)}
-                          className="p-2 text-gray-400 hover:text-blue-500 rounded-lg hover:bg-gray-50 dark:hover:bg-zinc-800 transition-all cursor-pointer"
+                          className="p-2 text-gray-400 hover:text-blue-500 rounded-lg hover:bg-gray-100 dark:hover:bg-zinc-800 transition-all cursor-pointer"
                           title="Edit Details"
                         >
                           <Edit2 className="w-4 h-4" />
                         </button>
-                        <button
-                          onClick={() => handleDelete(emp.id)}
-                          className="p-2 text-gray-400 hover:text-rose-500 rounded-lg hover:bg-gray-50 dark:hover:bg-zinc-800 transition-all cursor-pointer"
-                          title="Delete Employee"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+
+                        <div className="relative">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenMenuId(openMenuId === emp.id ? null : emp.id);
+                            }}
+                            className={`p-2 rounded-lg transition-all cursor-pointer ${
+                              openMenuId === emp.id
+                                ? 'bg-gray-100 text-gray-900 dark:bg-zinc-800 dark:text-white'
+                                : 'text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:bg-zinc-800'
+                            }`}
+                            title="More Actions"
+                          >
+                            <MoreVertical className="w-4 h-4" />
+                          </button>
+
+                          {openMenuId === emp.id && (
+                            <>
+                              <div
+                                className="fixed inset-0 z-30"
+                                onClick={() => setOpenMenuId(null)}
+                              />
+                              <div className="absolute right-0 top-full mt-1 w-52 bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-zinc-800 py-1.5 z-40 text-left">
+                                <button
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    setSelectedEmpForScreenshots(emp);
+                                    setIsScreenshotsOpen(true);
+                                  }}
+                                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-semibold text-gray-700 dark:text-zinc-200 hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                                >
+                                  <Camera className="w-4 h-4 text-desktime-green" />
+                                  <span>View Screenshots</span>
+                                </button>
+
+                                <button
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    toggleScreenshots(emp);
+                                  }}
+                                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-gray-700 dark:text-zinc-200 hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                                >
+                                  <div className="flex items-center gap-2.5">
+                                    {emp.screenshotsEnabled !== false ? (
+                                      <Camera className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                                    ) : (
+                                      <CameraOff className="w-4 h-4 text-gray-400" />
+                                    )}
+                                    <span>Screenshots</span>
+                                  </div>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      emp.screenshotsEnabled !== false
+                                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                        : 'bg-gray-100 text-gray-500 dark:bg-zinc-800 dark:text-zinc-400'
+                                    }`}
+                                  >
+                                    {emp.screenshotsEnabled !== false ? 'ON' : 'OFF'}
+                                  </span>
+                                </button>
+
+                                <button
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    setActiveEmp(emp);
+                                    setIsPasswordOpen(true);
+                                  }}
+                                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-semibold text-gray-700 dark:text-zinc-200 hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                                >
+                                  <Key className="w-4 h-4 text-amber-500" />
+                                  <span>Reset Password</span>
+                                </button>
+
+                                <div className="h-px bg-gray-100 dark:bg-zinc-800 my-1" />
+
+                                <button
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    handleDelete(emp.id);
+                                  }}
+                                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                  <span>Delete Employee</span>
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
                       </div>
                     </td>
                   </tr>
@@ -710,6 +819,20 @@ export const Employees: React.FC = () => {
                   ))}
                 </select>
               </div>
+
+              {activeEmp?.desktopInstalled && (
+                <div className="p-3 bg-gray-50 dark:bg-zinc-800/60 rounded-xl flex items-center justify-between text-xs border border-gray-100 dark:border-zinc-800">
+                  <span className="text-gray-500 dark:text-zinc-400 font-medium">Desktop App Version</span>
+                  <span className="font-mono font-bold text-gray-800 dark:text-zinc-200">
+                    v{activeEmp.desktopAppVersion || '1.0.2'}
+                    {activeEmp.desktopAppVersion === '1.0.4' ? (
+                      <span className="ml-2 text-emerald-600 dark:text-emerald-400 font-sans font-semibold">✓ Latest</span>
+                    ) : (
+                      <span className="ml-2 text-amber-600 dark:text-amber-400 font-sans font-semibold">⚠️ Update Pending</span>
+                    )}
+                  </span>
+                </div>
+              )}
 
               <div className="flex gap-3 justify-end pt-4">
                 <button

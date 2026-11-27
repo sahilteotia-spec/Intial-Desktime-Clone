@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { useTimer } from '../hooks/useTimer';
@@ -45,8 +46,9 @@ interface ActiveUser {
   status: 'TRACKING' | 'IDLE' | 'OFFLINE';
   lastHeartbeat: string;
   desktopInstalled?: boolean;
+  desktopAppVersion?: string | null;
   compliance?: {
-    code: 'ONLINE' | 'IDLE' | 'APP_STOPPED' | 'APP_TERMINATED' | 'APP_CRASHED' | 'ON_BREAK' | 'APP_MISSING' | 'NEVER_INSTALLED' | 'OFF_DUTY';
+    code: 'ONLINE' | 'IDLE' | 'APP_STOPPED' | 'APP_TERMINATED' | 'APP_CRASHED' | 'ON_BREAK' | 'APP_MISSING' | 'NEVER_INSTALLED' | 'OFF_DUTY' | 'ADMIN_ACTIVE' | 'ADMIN_EXEMPT';
     label: string;
     severity: 'success' | 'warning' | 'danger' | 'neutral';
     detail: string;
@@ -66,11 +68,20 @@ interface SummaryStats {
   offDuty: number;
 }
 
-export const Dashboard: React.FC = () => {
+interface DashboardProps {
+  personalView?: boolean;
+}
+
+export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonalView }) => {
   const { user, fetchWithAuth } = useAuth();
   const { socket } = useSocket();
+  const location = useLocation();
+  const personalView = propPersonalView ?? location.pathname.includes('/my-dashboard');
 
   const {
+    isDesktopApp,
+    isDesktopActive,
+    desktopStatus,
     isClockedIn,
     isIdle,
     isOnBreak,
@@ -133,14 +144,14 @@ export const Dashboard: React.FC = () => {
   };
 
   useEffect(() => {
-    if (user?.role === 'ADMIN') {
+    if (user?.role === 'ADMIN' && !personalView) {
       fetchOnlineUsers();
     }
-  }, [user?.role]);
+  }, [user?.role, personalView]);
 
   // Socket setup for admin live updates
   useEffect(() => {
-    if (!socket || user?.role !== 'ADMIN') return;
+    if (!socket || user?.role !== 'ADMIN' || personalView) return;
 
     socket.on('active_users_update', () => {
       fetchOnlineUsers();
@@ -152,7 +163,7 @@ export const Dashboard: React.FC = () => {
     return () => {
       socket.off('active_users_update');
     };
-  }, [socket, user]);
+  }, [socket, user, personalView]);
 
   // Handle Project Change selector
   const handleProjectSelect = (projId: string) => {
@@ -198,11 +209,12 @@ export const Dashboard: React.FC = () => {
         const res = await fetchWithAuth('/api/time/projects');
         if (res.ok) {
           const data = await res.json();
-          setProjects(data.projects);
-          if (data.projects.length > 0) {
-            setSelectedProjectId(data.projects[0].id);
-            if (data.projects[0].tasks.length > 0) {
-              setSelectedTaskId(data.projects[0].tasks[0].id);
+          const loadedProjects = Array.isArray(data?.projects) ? data.projects : [];
+          setProjects(loadedProjects);
+          if (loadedProjects.length > 0) {
+            setSelectedProjectId(loadedProjects[0].id);
+            if (Array.isArray(loadedProjects[0].tasks) && loadedProjects[0].tasks.length > 0) {
+              setSelectedTaskId(loadedProjects[0].tasks[0].id);
             }
           }
         }
@@ -218,9 +230,8 @@ export const Dashboard: React.FC = () => {
     new Set(activeUsersList.map((u) => u.team).filter((t): t is string => Boolean(t)))
   ).sort();
 
-  // Filter and search employees (strictly excluding ADMIN)
+  // Filter and search all users (including ADMIN)
   const filteredUsers = activeUsersList
-    .filter((emp) => emp.role !== 'ADMIN')
     .filter((emp) => {
       if (filterTab === 'ACTIVE') {
         return (emp.status === 'TRACKING' || emp.status === 'IDLE') && emp.compliance?.code !== 'OFF_DUTY';
@@ -269,7 +280,7 @@ export const Dashboard: React.FC = () => {
   const paginatedUsers = filteredUsers.slice(startIndex, startIndex + pageSize);
 
   // Health macro bar metrics
-  const totalRoster = summaryStats?.total || activeUsersList.filter(u => u.role !== 'ADMIN').length || 1;
+  const totalRoster = summaryStats?.total || activeUsersList.length || 1;
   const activeCount = (summaryStats?.workingNow ?? 0) + (summaryStats?.idle ?? 0);
   const stoppedCount = summaryStats?.appStoppedOrMissing ?? 0;
   const neverInstalledCount = summaryStats?.neverInstalled ?? 0;
@@ -289,12 +300,12 @@ export const Dashboard: React.FC = () => {
             Welcome back, {user?.firstName}!
           </h1>
           <p className="text-gray-500 dark:text-zinc-400 mt-1">
-            {user?.role === 'ADMIN'
+            {user?.role === 'ADMIN' && !personalView
               ? 'Company Attendance & Team Overview'
-              : 'Here is your workday productivity overview for today.'}
+              : 'Here is your personal workday productivity overview for today.'}
           </p>
         </div>
-        {user?.role === 'ADMIN' ? (
+        {user?.role === 'ADMIN' && !personalView ? (
           <div className="flex items-center gap-2 bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 px-4 py-2 rounded-2xl text-sm font-semibold shadow-sm">
             <ShieldCheck className="w-4 h-4 text-purple-600 dark:text-purple-400" />
             <span>Admin Supervisor Mode</span>
@@ -302,11 +313,29 @@ export const Dashboard: React.FC = () => {
         ) : (
           <div className="flex items-center gap-2 bg-white dark:bg-zinc-900 p-2 rounded-2xl shadow-sm border border-gray-100 dark:border-zinc-800">
             <span className="relative flex h-3 w-3">
-              <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${isOnBreak ? 'bg-amber-400' : isClockedIn ? (isIdle ? 'bg-amber-400' : 'bg-emerald-400') : 'bg-rose-400'}`}></span>
-              <span className={`relative inline-flex rounded-full h-3 w-3 ${isOnBreak ? 'bg-amber-500' : isClockedIn ? (isIdle ? 'bg-amber-500' : 'bg-emerald-500') : 'bg-rose-500'}`}></span>
+              <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                !isDesktopApp && !isDesktopActive
+                  ? 'hidden'
+                  : isOnBreak
+                  ? 'bg-amber-400'
+                  : isClockedIn
+                  ? (isIdle ? 'bg-amber-400' : 'bg-emerald-400')
+                  : 'bg-rose-400'
+              }`}></span>
+              <span className={`relative inline-flex rounded-full h-3 w-3 ${
+                !isDesktopApp && !isDesktopActive
+                  ? 'bg-zinc-400'
+                  : isOnBreak
+                  ? 'bg-amber-500'
+                  : isClockedIn
+                  ? (isIdle ? 'bg-amber-500' : 'bg-emerald-500')
+                  : 'bg-rose-500'
+              }`}></span>
             </span>
             <span className="text-sm font-semibold text-gray-700 dark:text-zinc-300">
-              {isOnBreak
+              {!isDesktopApp && !isDesktopActive
+                ? '⚪ Desktop App Offline'
+                : isOnBreak
                 ? '☕ On Private Break (30m)'
                 : isClockedIn
                 ? (isIdle ? 'Idle state active' : 'Tracking active')
@@ -317,7 +346,7 @@ export const Dashboard: React.FC = () => {
       </div>
 
       {/* Admin KPI Overview vs Employee Personal Workday Cards */}
-      {user?.role === 'ADMIN' ? (
+      {user?.role === 'ADMIN' && !personalView ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
           {/* Card 1: Active Working */}
           <div
@@ -419,7 +448,12 @@ export const Dashboard: React.FC = () => {
               <span className="text-sm font-bold uppercase tracking-wider text-gray-400">
                 Workday Status
               </span>
-              {isClockedIn ? (
+              {!isDesktopApp && !isDesktopActive ? (
+                <span className="text-xs bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400 px-3 py-1 rounded-full font-bold flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-400" />
+                  Desktop Offline
+                </span>
+              ) : isClockedIn ? (
                 <span className="text-xs bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400 px-3 py-1 rounded-full font-bold flex items-center gap-1.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                   Active
@@ -479,6 +513,15 @@ export const Dashboard: React.FC = () => {
                 >
                   End Break Early & Resume Tracking
                 </button>
+              </div>
+            ) : !isDesktopApp && !isDesktopActive ? (
+              <div className="flex flex-col gap-2 p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-800 text-center">
+                <p className="text-xs font-bold text-zinc-700 dark:text-zinc-200">
+                  ⚪ Desktop App is offline
+                </p>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                  Time tracking is recorded exclusively by the <strong>SR TRACK</strong> desktop application. Launch and sign in to the app on your computer to track work automatically.
+                </p>
               </div>
             ) : (
               <div className="flex flex-col gap-2">
@@ -570,15 +613,13 @@ export const Dashboard: React.FC = () => {
                   onChange={(e) => setSelectedTaskId(e.target.value)}
                   className="w-full py-3 px-4 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent focus:ring-2 focus:ring-desktime-green outline-none dark:text-white dark:bg-zinc-900"
                 >
-                  {projects
-                    .find((p) => p.id === selectedProjectId)
-                    ?.tasks.map((task) => (
-                      <option key={task.id} value={task.id}>
-                        {task.name}
-                      </option>
-                    ))}
-                  {projects.find((p) => p.id === selectedProjectId)?.tasks.length === 0 && (
-                    <option>No tasks available</option>
+                  {(projects.find((p) => p.id === selectedProjectId)?.tasks || []).map((task) => (
+                    <option key={task.id} value={task.id}>
+                      {task.name}
+                    </option>
+                  ))}
+                  {(!projects.find((p) => p.id === selectedProjectId)?.tasks || projects.find((p) => p.id === selectedProjectId)?.tasks.length === 0) && (
+                    <option value="">No tasks available</option>
                   )}
                 </select>
               </div>
@@ -687,7 +728,7 @@ export const Dashboard: React.FC = () => {
       )}
 
       {/* Admin Monitoring Panel */}
-      {user?.role === 'ADMIN' && (
+      {user?.role === 'ADMIN' && !personalView && (
         <div className="bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800 space-y-6">
           {/* Header & Macro Health Bar */}
           <div>
@@ -912,7 +953,6 @@ export const Dashboard: React.FC = () => {
                   <th scope="col" className="px-5 py-3">Desktop App Health</th>
                   <th scope="col" className="px-5 py-3">Current Project / Task</th>
                   <th scope="col" className="px-5 py-3">Clock-In Time</th>
-                  <th scope="col" className="px-5 py-3">Location</th>
                   <th scope="col" className="px-5 py-3">Last Contact</th>
                 </tr>
               </thead>
@@ -971,31 +1011,33 @@ export const Dashboard: React.FC = () => {
                       {/* Desktop App Health Column */}
                       <td className="px-5 py-3.5">
                         <div className="flex flex-col gap-1">
-                          {/* Compliance Badge */}
-                          {comp?.severity === 'danger' && (
-                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-500/20 animate-pulse">
-                              <ShieldAlert className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
-                              {comp.label}
-                            </span>
-                          )}
-                          {comp?.severity === 'warning' && (
-                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400 border border-amber-500/20">
-                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                              {comp.label}
-                            </span>
-                          )}
-                          {comp?.severity === 'success' && (
-                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-500/20">
-                              <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                              {comp.label}
-                            </span>
-                          )}
-                          {comp?.severity === 'neutral' && (
-                            <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300">
-                              <Laptop className="w-3.5 h-3.5 text-gray-500 dark:text-zinc-400" />
-                              {comp.label}
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {/* Compliance Badge */}
+                            {comp?.severity === 'danger' && (
+                              <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-500/20 animate-pulse">
+                                <ShieldAlert className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                                {comp.label}
+                              </span>
+                            )}
+                            {comp?.severity === 'warning' && (
+                              <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400 border border-amber-500/20">
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                                {comp.label}
+                              </span>
+                            )}
+                            {comp?.severity === 'success' && (
+                              <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-500/20">
+                                <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                                {comp.label}
+                              </span>
+                            )}
+                            {comp?.severity === 'neutral' && (
+                              <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300">
+                                <Laptop className="w-3.5 h-3.5 text-gray-500 dark:text-zinc-400" />
+                                {comp.label}
+                              </span>
+                            )}
+                          </div>
 
                           {/* Detail explanation */}
                           <span
@@ -1041,44 +1083,6 @@ export const Dashboard: React.FC = () => {
                           </span>
                         ) : (
                           <span className="text-gray-400">Not clocked in</span>
-                        )}
-                      </td>
-
-                      {/* Location */}
-                      <td className="px-5 py-3.5">
-                        {emp.clockInLatitude && emp.clockInLongitude ? (
-                          <div className="flex flex-col gap-1">
-                            <a
-                              href={`https://www.google.com/maps?q=${emp.clockInLatitude},${emp.clockInLongitude}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 font-bold"
-                            >
-                              <span>
-                                Map ({emp.clockInLatitude.toFixed(2)},{' '}
-                                {emp.clockInLongitude.toFixed(2)})
-                              </span>
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
-                            <div className="flex items-center gap-1 flex-wrap">
-                              {emp.locationSource === 'GPS_WIFI' ? (
-                                <span className="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300 px-1.5 py-0.5 rounded text-[10px] font-semibold border border-emerald-500/20" title="Triangulated via high-accuracy Wi-Fi/GPS">
-                                  📍 Wi-Fi / GPS (Precise)
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-300 px-1.5 py-0.5 rounded text-[10px] font-semibold border border-amber-500/20" title="Determined via telecom internet provider gateway">
-                                  🌐 ISP Gateway (Approx)
-                                </span>
-                              )}
-                              {emp.locationFlagged && (
-                                <span className="inline-flex items-center gap-1 w-fit bg-red-50 text-red-600 dark:bg-red-950/20 dark:text-red-400 px-1.5 py-0.5 rounded text-[10px] font-bold border border-red-500/20">
-                                  <AlertCircle className="w-3 h-3" /> Remote / Flagged
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        ) : (
-                          <span className="text-gray-400 text-xs">-</span>
                         )}
                       </td>
 

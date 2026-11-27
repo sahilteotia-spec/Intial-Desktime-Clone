@@ -88,8 +88,11 @@ export const Reports: React.FC = () => {
   const { user, fetchWithAuth } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
 
-  const getToday = () => {
-    return new Date().toISOString().split('T')[0];
+  const getToday = (d = new Date()) => {
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
   };
 
   // Filter States: Always default start and end date to TODAY only
@@ -126,7 +129,7 @@ export const Reports: React.FC = () => {
         }
         if (usersRes.ok) {
           const data = await usersRes.json();
-          setEmployees((data.users || []).filter((u: any) => u.role !== 'ADMIN'));
+          setEmployees(data.users || []);
         }
       } catch (err) {
         console.error('Error fetching filters data', err);
@@ -174,6 +177,9 @@ export const Reports: React.FC = () => {
   }, []);
 
   const formatDuration = (totalSecs: number) => {
+    if (totalSecs > 0 && totalSecs < 60) {
+      return '< 1m';
+    }
     const h = Math.floor(totalSecs / 3600);
     const m = Math.floor((totalSecs % 3600) / 60);
     return `${h}h ${m}m`;

@@ -24,6 +24,7 @@ yarn-error.log*
 # Binaries and executables
 cloudflared.exe
 *.exe
+!desktop/bin/*.exe
 *.tar.gz
 
 # OS generated
