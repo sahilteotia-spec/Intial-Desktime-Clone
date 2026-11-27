@@ -1028,7 +1028,7 @@ function createWindow() {
     show: shouldShow,
     resizable: true,
     maximizable: true,
-    title: 'SR TRACK (TEST BUILD)',
+    title: 'SR TRACK',
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -1040,7 +1040,7 @@ function createWindow() {
 
   mainWindow.on('page-title-updated', (event) => {
     event.preventDefault();
-    mainWindow.setTitle('SR TRACK (TEST BUILD)');
+    mainWindow.setTitle('SR TRACK');
   });
 
   // Enable F5 and Ctrl+R reload shortcuts
