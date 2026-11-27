@@ -277,9 +277,18 @@ function calculateAppCompliance(user: any, settings: any, live?: any, crashData?
 
   // Inside Core Shift Hours (09:00 - 20:00), but offline for >= 3 minutes:
   if (isToday) {
+    let offlineLabel = '';
+    if (diffMinutes < 60) {
+      offlineLabel = `Offline (${diffMinutes}m ago)`;
+    } else if (pingZoned?.formattedTime) {
+      offlineLabel = `Offline (since ${pingZoned.formattedTime})`;
+    } else {
+      const hours = Math.floor(diffMinutes / 60);
+      offlineLabel = `Offline (${hours}h ago)`;
+    }
     return {
       code: 'APP_STOPPED',
-      label: `Offline (${diffMinutes}m ago)`,
+      label: offlineLabel,
       severity: diffMinutes < 15 ? 'warning' : 'danger',
       detail: `App not sending heartbeats during work hours (last active ${pingZoned?.formattedTime || 'recently'})`,
     };
@@ -287,7 +296,7 @@ function calculateAppCompliance(user: any, settings: any, live?: any, crashData?
     const diffDays = Math.floor((now.getTime() - lastPing.getTime()) / (1000 * 60 * 60 * 24));
     return {
       code: 'APP_MISSING',
-      label: diffDays <= 1 ? 'Not Connected Today' : `Missing (${diffDays}d offline)`,
+      label: diffDays <= 1 ? 'Not Connected Today' : `Offline (${diffDays}d ago)`,
       severity: 'danger',
       detail: `Last active ${pingZoned?.dateKey || lastPing.toLocaleDateString()} - Possible uninstall or disabled from startup`,
     };
