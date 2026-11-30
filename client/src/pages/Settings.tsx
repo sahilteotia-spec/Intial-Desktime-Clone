@@ -74,9 +74,23 @@ export const Settings: React.FC = () => {
   const [isSavingRule, setIsSavingRule] = useState(false);
 
   const [appUsers, setAppUsers] = useState<AdminUserVersion[]>([]);
-  const [latestVersion, setLatestVersion] = useState('1.0.10');
+  const [latestVersion, setLatestVersion] = useState('1.0.11');
   const [isLoading, setIsLoading] = useState(user?.role === 'ADMIN');
   const [isSaving, setIsSaving] = useState(false);
+
+  const isVersionGte = (installed?: string | null, target?: string | null): boolean => {
+    if (!installed || !target) return false;
+    const parse = (v: string) => v.replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
+    const a = parse(installed);
+    const b = parse(target);
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      const numA = a[i] || 0;
+      const numB = b[i] || 0;
+      if (numA > numB) return true;
+      if (numA < numB) return false;
+    }
+    return true;
+  };
 
   const formatSecToHours = (sec: number) => {
     if (!sec || sec < 60) return `${sec || 0}s`;
@@ -1057,7 +1071,7 @@ export const Settings: React.FC = () => {
             <div className="p-4 rounded-2xl bg-gray-50 dark:bg-zinc-800/40 border border-gray-100 dark:border-zinc-800">
               <span className="text-xs text-gray-400 block mb-1">Up to Date (v{latestVersion})</span>
               <span className="text-xl font-bold text-gray-800 dark:text-zinc-200">
-                {appUsers.filter((u) => u.desktopAppVersion && u.desktopAppVersion >= latestVersion).length} / {appUsers.filter((u) => u.desktopInstalled).length || appUsers.length} Workstations
+                {appUsers.filter((u) => u.desktopInstalled && isVersionGte(u.desktopAppVersion, latestVersion)).length} / {appUsers.filter((u) => u.desktopInstalled).length || appUsers.length} Workstations
               </span>
             </div>
             <div className="p-4 rounded-2xl bg-gray-50 dark:bg-zinc-800/40 border border-gray-100 dark:border-zinc-800">
@@ -1081,7 +1095,7 @@ export const Settings: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
                 {appUsers.map((emp) => {
-                  const isLatest = emp.desktopAppVersion === latestVersion || (emp.desktopAppVersion && emp.desktopAppVersion >= latestVersion);
+                  const isLatest = isVersionGte(emp.desktopAppVersion, latestVersion);
                   return (
                     <tr key={emp.id} className="hover:bg-gray-50/50 dark:hover:bg-zinc-800/20">
                       <td className="py-3 px-4 font-medium text-gray-900 dark:text-white">
