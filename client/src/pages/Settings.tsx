@@ -74,7 +74,7 @@ export const Settings: React.FC = () => {
   const [isSavingRule, setIsSavingRule] = useState(false);
 
   const [appUsers, setAppUsers] = useState<AdminUserVersion[]>([]);
-  const [latestVersion, setLatestVersion] = useState('1.0.7');
+  const [latestVersion, setLatestVersion] = useState('1.0.10');
   const [isLoading, setIsLoading] = useState(user?.role === 'ADMIN');
   const [isSaving, setIsSaving] = useState(false);
 
@@ -171,7 +171,7 @@ export const Settings: React.FC = () => {
       }
 
       try {
-        const vRes = await fetch('/updates/latest.yml');
+        const vRes = await fetch(`/updates/latest.yml?t=${Date.now()}`, { cache: 'no-store' });
         if (vRes.ok) {
           const txt = await vRes.text();
           const match = txt.match(/version:\s*([0-9.]+)/i);
@@ -1103,7 +1103,7 @@ export const Settings: React.FC = () => {
                           <span className="text-gray-400">Not Installed</span>
                         ) : isLatest ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                            <CheckCircle2 className="w-3 h-3" /> Up to Date (v{latestVersion})
+                            <CheckCircle2 className="w-3 h-3" /> Up to Date (v{emp.desktopAppVersion || latestVersion})
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">

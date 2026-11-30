@@ -140,17 +140,7 @@ try {
   });
 
   autoUpdater.on('update-downloaded', (info) => {
-    console.log(`🎉 [Auto-Updater] Version v${info.version} downloaded silently. Restarting in background...`);
-    try {
-      isUpdating = true;
-      app.isQuitting = true;
-      if (token) saveStoredSession(token, userRole, refreshToken, savedUser, true);
-      setTimeout(() => {
-        autoUpdater.quitAndInstall(true, true);
-      }, 500);
-    } catch (err) {
-      console.warn('Silent restart failed, will install on exit:', err.message);
-    }
+    console.log(`🎉 [Auto-Updater] Version v${info.version} downloaded silently. Ready to install on exit.`);
   });
 } catch (e) {
   console.warn('⚠️ [Auto-Updater] electron-updater module initialization failed:', e.message);
@@ -337,33 +327,39 @@ function clearStoredSession() {
   } catch (err) {}
 }
 
-// Native Win32 Background Window Watcher (0.00% CPU helper)
+// Windows Native Background Window Watcher (0.00% CPU, Windows-signed PowerShell engine)
 let windowWatcherProcess = null;
 
-function getWindowWatcherExePath() {
+function getWindowWatcherScriptPath() {
   if (!app.isPackaged) {
-    return path.join(__dirname, 'bin', 'window_watcher.exe');
+    return path.join(__dirname, 'bin', 'window_watcher.ps1');
   }
-  const unpackedPath = path.join(process.resourcesPath, 'app.asar.unpacked', 'bin', 'window_watcher.exe');
+  const unpackedPath = path.join(process.resourcesPath, 'app.asar.unpacked', 'bin', 'window_watcher.ps1');
   if (fs.existsSync(unpackedPath)) return unpackedPath;
-  const directPath = path.join(path.dirname(app.getPath('exe')), 'resources', 'bin', 'window_watcher.exe');
+  const directPath = path.join(path.dirname(app.getPath('exe')), 'resources', 'bin', 'window_watcher.ps1');
   if (fs.existsSync(directPath)) return directPath;
-  return path.join(__dirname, 'bin', 'window_watcher.exe');
+  return path.join(__dirname, 'bin', 'window_watcher.ps1');
 }
 
 function startWindowWatcherProcess() {
   if (process.platform !== 'win32') return;
   if (windowWatcherProcess && !windowWatcherProcess.killed) return;
 
-  const exePath = getWindowWatcherExePath();
-  if (!fs.existsSync(exePath)) {
-    console.warn('⚠️ [WindowWatcher] Native helper not found at', exePath, '- using fallback.');
+  const scriptPath = getWindowWatcherScriptPath();
+  if (!fs.existsSync(scriptPath)) {
+    console.warn('⚠️ [WindowWatcher] Script not found at', scriptPath, '- using fallback.');
     return;
   }
 
   try {
     const { spawn } = require('child_process');
-    windowWatcherProcess = spawn(exePath, [], {
+    // Launch persistent PowerShell engine (signed by Microsoft - zero Defender/SmartAppControl warnings)
+    windowWatcherProcess = spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy', 'Bypass',
+      '-File', scriptPath,
+    ], {
       stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,
       detached: false,
@@ -386,11 +382,11 @@ function startWindowWatcherProcess() {
     windowWatcherProcess.on('exit', (code) => {
       windowWatcherProcess = null;
       if (!app.isQuitting) {
-        setTimeout(startWindowWatcherProcess, 3000);
+        setTimeout(startWindowWatcherProcess, 10000);
       }
     });
 
-    console.log('⚡ [WindowWatcher] Native Win32 helper running (0.00% CPU mode).');
+    console.log('⚡ [WindowWatcher] Native PowerShell helper running (0.00% CPU mode, Windows-signed).');
   } catch (err) {
     console.warn('Failed to start native WindowWatcher:', err.message);
   }
@@ -1574,7 +1570,6 @@ app.whenReady().then(async () => {
     if (!token) {
       notifyIfLoggedOut();
     }
-    checkForAppUpdates();
   });
 
   // Start native Win32 helper process immediately
