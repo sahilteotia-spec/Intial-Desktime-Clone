@@ -123,14 +123,46 @@ export class TimeController {
       const userId = req.user!.userId;
       const body = logActivitiesSchema.parse(req.body);
 
-      // Try to associate with user's current active time entry or latest entry
+      // Try to associate with user's current running active time entry
       let activeEntry = await prisma.timeEntry.findFirst({
         where: { userId, endTime: null },
       });
+
+      // Self-Healing Attendance: If employee is actively submitting logs but no active TimeEntry exists
+      // (e.g. laptop lid was closed, Wi-Fi dropped, or server closed previous entry), auto-create a new running TimeEntry!
       if (!activeEntry) {
-        activeEntry = await prisma.timeEntry.findFirst({
-          where: { userId },
-          orderBy: { startTime: 'desc' },
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+
+        let attendance = await prisma.attendance.findUnique({
+          where: { userId_date: { userId, date: today } },
+        });
+
+        const firstLogTime = body.logs[0]?.timestamp ? new Date(body.logs[0].timestamp) : new Date();
+
+        if (!attendance) {
+          attendance = await prisma.attendance.create({
+            data: {
+              userId,
+              date: today,
+              clockIn: firstLogTime,
+              status: 'PRESENT',
+            },
+          });
+        } else if (attendance.clockOut) {
+          // Employee is back and submitting activities; clear clockOut to resume attendance seamlessly
+          await prisma.attendance.update({
+            where: { id: attendance.id },
+            data: { clockOut: null },
+          });
+        }
+
+        activeEntry = await prisma.timeEntry.create({
+          data: {
+            userId,
+            startTime: firstLogTime,
+            isIdle: (body.logs[0] as any)?.isIdle || false,
+          },
         });
       }
 
@@ -338,50 +370,15 @@ export class TimeController {
         const lastActivityTime = latestLog ? latestLog.timestamp.getTime() : activeEntry.startTime.getTime();
         const secondsSinceLastLog = (Date.now() - lastActivityTime) / 1000;
 
-        // If no activity logs for > 15 minutes (900 seconds), client was killed/closed
+        // If no activity logs for > 15 minutes (900 seconds), client is asleep/away:
+        // Close the running TimeEntry at the last active moment so idle/sleep time isn't counted as work,
+        // BUT do NOT terminate overall attendance.clockOut and do NOT send false-alarm termination emails.
         if (secondsSinceLastLog > 900) {
           const closedAt = new Date(lastActivityTime + 10000);
           await prisma.timeEntry.update({
             where: { id: activeEntry.id },
             data: { endTime: closedAt },
           });
-          if (attendance && !attendance.clockOut) {
-            await prisma.attendance.update({
-              where: { id: attendance.id },
-              data: { clockOut: closedAt },
-            });
-          }
-
-          // Trigger email alert to admin if termination occurred during weekday shift hours
-          try {
-            const user = await prisma.user.findUnique({ where: { id: userId } });
-            const settings = await prisma.settings.findUnique({ where: { id: 'global' } });
-            const now = new Date();
-            const day = now.getDay();
-            const isWeekend = day === 0 || day === 6;
-            const currentHours = now.getHours() + now.getMinutes() / 60;
-            const [startH, startM] = (settings?.workStartHour || '09:00').split(':').map(Number);
-            const [endH, endM] = (settings?.workEndHour || '20:00').split(':').map(Number);
-            const inShift = !isWeekend && (currentHours >= (startH + startM / 60) && currentHours <= (endH + endM / 60));
-
-            if (user && inShift) {
-              const alertKey = `alert_sent:${userId}:${closedAt.toISOString().slice(0, 16)}`;
-              const alreadyAlerted = await redis.get(alertKey);
-              if (!alreadyAlerted) {
-                await redis.set(alertKey, 'true', 'EX', 7200); // 2h debounce
-                EmailService.sendAppTerminationAlert({
-                  employeeName: `${user.firstName} ${user.lastName}`,
-                  employeeEmail: user.email,
-                  incidentTime: closedAt,
-                  lastApp: latestLog?.appName || undefined,
-                  lastWindowTitle: latestLog?.windowTitle || undefined,
-                  durationOfflineMinutes: Math.floor(secondsSinceLastLog / 60),
-                }).catch(e => console.error('Alert email delivery error:', e));
-              }
-            }
-          } catch (e) {
-            console.error('Failed to trigger termination email alert:', e);
-          }
 
           activeEntry = null;
         }

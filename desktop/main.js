@@ -960,12 +960,13 @@ function stopTrackingLoop() {
 }
 
 // Automatic Clock-In / Clock-Out Server API Calls
-async function triggerAutoClockIn() {
+async function triggerAutoClockIn(force = false) {
   if (isWeekend()) {
     console.log('🛑 [Steady Rabbit] Saturday / Sunday weekend detected. Auto clock-in is completely stopped.');
     return;
   }
-  if (!token || isClockedIn) return;
+  if (!token) return;
+  if (isClockedIn && !force && trackingInterval) return;
   try {
     console.log('⚡ [Steady Rabbit] Triggering Automatic Clock-In...');
     const res = await fetchWithAuth(`${API_BASE}/api/time/clock-in`, {
@@ -989,26 +990,46 @@ async function triggerAutoClockIn() {
 }
 
 async function triggerAutoClockOut(reason = 'System Sleep / Lock') {
-  if (!token || !isClockedIn) return;
+  if (!token) return;
   try {
     console.log(`⏸️ [Steady Rabbit] Triggering Automatic Pause/Clock-Out (${reason})...`);
-    const res = await fetchWithAuth(`${API_BASE}/api/time/clock-out`, {
+    isClockedIn = false;
+    stopTrackingLoop();
+    updateTrayStatus();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('timer:auto-clockout');
+    }
+    await fetchWithAuth(`${API_BASE}/api/time/clock-out`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
     });
-    if (res.ok) {
-      isClockedIn = false;
-      stopTrackingLoop();
-      updateTrayStatus();
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('timer:auto-clockout');
-      }
-      console.log(`✅ [Steady Rabbit] Auto Clock-Out successful (${reason}).`);
-    }
+    console.log(`✅ [Steady Rabbit] Auto Clock-Out successful (${reason}).`);
   } catch (err) {
-    console.error('Auto Clock-Out failed:', err.message);
+    console.error('Auto Clock-Out network notification failed (offline/sleep):', err.message);
+  }
+}
+
+async function syncAttendanceWithServer() {
+  if (!token || isWeekend()) return;
+  try {
+    const res = await fetchWithAuth(`${API_BASE}/api/time/status`);
+    if (res.ok) {
+      const data = await res.json();
+      if (!data.isClockedIn && !userManuallyPaused && !isOnBreak && isShiftActive()) {
+        console.log('⚡ [Steady Rabbit] Server indicates clocked-out. Auto-syncing clock-in...');
+        isClockedIn = false;
+        await triggerAutoClockIn(true);
+      } else if (data.isClockedIn) {
+        isClockedIn = true;
+        if (!trackingInterval) {
+          startTrackingLoop();
+        }
+      }
+    }
+  } catch (e) {
+    console.warn('Sync with server failed:', e.message);
   }
 }
 
@@ -1547,8 +1568,11 @@ app.whenReady().then(async () => {
   powerMonitor.on('resume', async () => {
     console.log('☀️ [PowerMonitor] Laptop resumed / lid opened. Checking auto-attendance resume...');
     await fetchTrackingSettings();
-    if (!isWeekend() && !userManuallyPaused) {
-      triggerAutoClockIn();
+    if (!isWeekend() && !userManuallyPaused && !isOnBreak) {
+      await syncAttendanceWithServer();
+      if (!isClockedIn) {
+        await triggerAutoClockIn(true);
+      }
     }
     if (!token) {
       notifyIfLoggedOut();
@@ -1564,8 +1588,11 @@ app.whenReady().then(async () => {
   powerMonitor.on('unlock-screen', async () => {
     console.log('🔓 [PowerMonitor] Screen unlocked. Resuming tracking...');
     await fetchTrackingSettings();
-    if (!isWeekend() && !userManuallyPaused) {
-      triggerAutoClockIn();
+    if (!isWeekend() && !userManuallyPaused && !isOnBreak) {
+      await syncAttendanceWithServer();
+      if (!isClockedIn) {
+        await triggerAutoClockIn(true);
+      }
     }
     if (!token) {
       notifyIfLoggedOut();
@@ -1592,16 +1619,18 @@ app.whenReady().then(async () => {
     }
   }, 45 * 60 * 1000);
 
-  // Self-Healing Attendance: If user is actively typing/moving mouse during work shift, auto-resume within 5 seconds
+  // Self-Healing Attendance: If user is actively typing/moving mouse during work shift, verify and auto-resume within 5 seconds
   setInterval(async () => {
     try {
-      if (!isClockedIn && !userManuallyPaused && !isOnBreak && !isWeekend() && token && isShiftActive()) {
+      if (!userManuallyPaused && !isOnBreak && !isWeekend() && token && isShiftActive()) {
         const osIdleSec = powerMonitor.getSystemIdleTime();
         const title = getActiveWindowTitle();
         const isLocked = title === 'Windows Default Lock Screen' || title === 'LogonUI' || title === 'Windows Logon User Interface Host';
         if (osIdleSec < 15 && !isLocked) {
-          console.log('⚡ [Self-Healing Attendance] User active on workstation. Auto-resuming attendance...');
-          await triggerAutoClockIn();
+          if (!isClockedIn || !trackingInterval) {
+            console.log('⚡ [Self-Healing Attendance] User active on workstation. Auto-resuming attendance...');
+            await triggerAutoClockIn(true);
+          }
         }
       }
     } catch (e) {}
