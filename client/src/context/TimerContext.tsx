@@ -45,6 +45,7 @@ interface TimerContextType {
   isIdle: boolean;
   isOnBreak: boolean;
   breakSecondsLeft: number;
+  breakDurationMinutes: number;
   currentProject: ProjectTask | null;
   currentTask: ProjectTask | null;
   workSeconds: number;
@@ -63,7 +64,7 @@ interface TimerContextType {
   productivityPct: number;
   clockIn: () => Promise<void>;
   clockOut: () => Promise<void>;
-  startBreak: () => Promise<void>;
+  startBreak: (durationMinutes?: number) => Promise<void>;
   endBreak: () => Promise<void>;
   switchProjectTask: (projectId: string, taskId: string) => Promise<void>;
   setActiveEntryId: React.Dispatch<React.SetStateAction<string | null>>;
@@ -106,6 +107,7 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [isIdle, setIsIdle] = useState(false);
   const [isOnBreak, setIsOnBreak] = useState(false);
   const [breakSecondsLeft, setBreakSecondsLeft] = useState(0);
+  const [breakDurationMinutes, setBreakDurationMinutes] = useState(30);
   const [currentProject, setCurrentProject] = useState<ProjectTask | null>(null);
   const [currentTask, setCurrentTask] = useState<ProjectTask | null>(null);
   const [activeEntryId, setActiveEntryId] = useState<string | null>(null);
@@ -137,17 +139,20 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const activeTrackingDateRef = useRef<string>(new Date().toDateString());
   const shiftHoursRef = useRef<{ start: string; end: string }>({ start: '09:00', end: '20:00' });
 
-  // Restore active break if within 30-minute break window
+  // Restore active break if within break window
   useEffect(() => {
     try {
       const breakUntil = localStorage.getItem('desktime_break_until');
+      const savedMins = Number(localStorage.getItem('desktime_break_minutes') || '30');
       if (breakUntil) {
         const remaining = Math.floor((Number(breakUntil) - Date.now()) / 1000);
         if (remaining > 0) {
           setIsOnBreak(true);
+          setBreakDurationMinutes(savedMins > 0 ? savedMins : 30);
           setBreakSecondsLeft(remaining);
         } else {
           localStorage.removeItem('desktime_break_until');
+          localStorage.removeItem('desktime_break_minutes');
         }
       }
     } catch (e) {}
@@ -779,24 +784,29 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   };
 
-  // Start 30-Minute Private Break
-  const startBreak = async () => {
+  // Start Private Break (30m, 45m, or 1h / 60m)
+  const startBreak = async (durationMinutes: number = 30) => {
+    const mins = [30, 45, 60].includes(durationMinutes) ? durationMinutes : 30;
+    const label = mins === 60 ? '1-Hour' : `${mins}-Minute`;
+
     if (isClockedIn) {
       setIsClockedIn(false);
       try {
         await fetchWithAuth('/api/time/clock-out', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ reason: 'Private 30-Minute Break' }),
+          body: JSON.stringify({ reason: `Private ${label} Break` }),
         });
       } catch (e) {}
     }
 
-    const breakDurationMs = 30 * 60 * 1000;
+    const breakDurationMs = mins * 60 * 1000;
     const breakUntil = Date.now() + breakDurationMs;
     localStorage.setItem('desktime_break_until', breakUntil.toString());
+    localStorage.setItem('desktime_break_minutes', mins.toString());
     setIsOnBreak(true);
-    setBreakSecondsLeft(1800);
+    setBreakDurationMinutes(mins);
+    setBreakSecondsLeft(mins * 60);
 
     if (typeof window !== 'undefined' && (window as any).electronAPI) {
       const electronAPI = (window as any).electronAPI;
@@ -816,7 +826,7 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       });
     }
 
-    toast('☕ 30-Minute Break started. Screenshots & window tracking are 100% stopped for your privacy.', {
+    toast(`☕ ${label} Break started. Screenshots & window tracking are 100% stopped for your privacy.`, {
       id: 'timer-break-toast',
       icon: '☕',
       duration: 4000,
@@ -825,7 +835,10 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   // End Private Break Early or on Expiry
   const endBreak = async () => {
+    const savedMins = Number(localStorage.getItem('desktime_break_minutes') || breakDurationMinutes || 30);
+    const label = savedMins === 60 ? '1-hour' : `${savedMins}-minute`;
     localStorage.removeItem('desktime_break_until');
+    localStorage.removeItem('desktime_break_minutes');
     setIsOnBreak(false);
     setBreakSecondsLeft(0);
 
@@ -834,7 +847,7 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const storedRefreshToken = localStorage.getItem('desktime_refresh_token') || undefined;
       electronAPI.syncBreak?.(false);
       electronAPI.syncSession?.(accessToken, true, user?.role || 'EMPLOYEE', true, false, storedRefreshToken);
-      electronAPI.showNotification?.('☕ Steady Rabbit', 'Your 30-minute private break has ended. Work tracking has automatically resumed!');
+      electronAPI.showNotification?.('☕ Steady Rabbit', `Your ${label} private break has ended. Work tracking has automatically resumed!`);
     }
 
     toast.success('☕ Break ended. Resuming attendance tracking!', { id: 'timer-break-toast' });
@@ -1064,6 +1077,7 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         isIdle,
         isOnBreak,
         breakSecondsLeft,
+        breakDurationMinutes,
         currentProject,
         currentTask,
         workSeconds,

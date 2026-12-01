@@ -6,7 +6,6 @@ import { useTimer } from '../hooks/useTimer';
 import {
   Clock,
   Briefcase,
-  Activity,
   Users,
   Coffee,
   ExternalLink,
@@ -21,9 +20,7 @@ import {
   Search,
   ChevronLeft,
   ChevronRight,
-  Pause,
   Play,
-  Moon,
   BarChart2,
   X,
 } from 'lucide-react';
@@ -104,12 +101,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
     isIdle,
     isOnBreak,
     breakSecondsLeft,
+    breakDurationMinutes,
     currentProject,
     currentTask,
     workSeconds,
     coreSeconds,
     passiveSeconds,
-    idleSeconds,
     totalSeconds,
     arrivalTime,
     leftTime,
@@ -122,10 +119,16 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
     productivityPct,
     switchProjectTask,
     clockIn,
-    clockOut,
     startBreak,
     endBreak,
   } = useTimer();
+
+  const breakOptions = [
+    { minutes: 30, label: '30m', fullLabel: 'Short Break (30m)' },
+    { minutes: 45, label: '45m', fullLabel: 'Break (45m)' },
+    { minutes: 60, label: '1h', fullLabel: 'Break (1h)' },
+  ];
+  const activeBreakLabel = breakDurationMinutes === 60 ? '1-Hour' : `${breakDurationMinutes}-Minute`;
 
   // Component local states
   const [projects, setProjects] = useState<Project[]>([]);
@@ -393,7 +396,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
               {!isDesktopApp && !isDesktopActive
                 ? '⚪ Desktop App Offline'
                 : isOnBreak
-                ? '☕ On Private Break (30m)'
+                ? `☕ On Private Break (${breakDurationMinutes === 60 ? '1h' : `${breakDurationMinutes}m`})`
                 : isClockedIn
                 ? (isIdle ? 'Idle state active' : 'Tracking active')
                 : 'Paused / Off-duty'}
@@ -450,7 +453,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                   {!isDesktopApp && !isDesktopActive
                     ? 'Desktop Offline'
                     : isOnBreak
-                    ? 'On 30m Break'
+                    ? `On ${breakDurationMinutes === 60 ? '1h' : `${breakDurationMinutes}m`} Break (${Math.floor(breakSecondsLeft / 60)}m left)`
                     : isClockedIn
                     ? isIdle
                       ? 'Idle'
@@ -458,17 +461,19 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                     : 'Paused'}
                 </span>
 
+                {(isDesktopApp || isDesktopActive) && isOnBreak && (
+                  <button
+                    type="button"
+                    onClick={() => endBreak()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer transition-all"
+                  >
+                    End Break Early
+                  </button>
+                )}
+
                 {(isDesktopApp || isDesktopActive) && !isOnBreak && (
                   <>
-                    {isClockedIn ? (
-                      <button
-                        type="button"
-                        onClick={() => clockOut()}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold cursor-pointer transition-all"
-                      >
-                        <Pause className="w-3.5 h-3.5 fill-current" /> Pause
-                      </button>
-                    ) : (
+                    {!isClockedIn && (
                       <button
                         type="button"
                         onClick={() => clockIn()}
@@ -477,13 +482,21 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                         <Play className="w-3.5 h-3.5 fill-current" /> Resume
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => startBreak()}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:text-indigo-300 font-bold cursor-pointer transition-all"
-                    >
-                      <Coffee className="w-3.5 h-3.5" /> 30m Break
-                    </button>
+                    <div className="inline-flex items-center gap-1 bg-indigo-50/70 dark:bg-indigo-950/30 p-1 rounded-xl border border-indigo-100 dark:border-indigo-900/40">
+                      <span className="inline-flex items-center gap-1 px-2 text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+                        <Coffee className="w-3.5 h-3.5" /> Break:
+                      </span>
+                      {breakOptions.map((opt) => (
+                        <button
+                          key={opt.minutes}
+                          type="button"
+                          onClick={() => startBreak(opt.minutes)}
+                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-900 hover:bg-indigo-600 hover:text-white text-indigo-700 dark:text-indigo-300 font-bold transition-all cursor-pointer shadow-xs"
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                   </>
                 )}
               </div>
@@ -648,9 +661,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
           </div>
         </div>
       ) : (
-        /* Employee Workday Cards + Complete My DeskTime Grid */
+        /* Employee Workday Cards + Complete My Daily Overview Grid */
         <div className="space-y-8">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
         {/* Playback Control Card */}
         <div className="lg:col-span-1 bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800 flex flex-col justify-between">
           <div>
@@ -709,19 +722,19 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
               <div className="bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-2xl p-4 text-center space-y-2">
                 <div className="flex items-center justify-center gap-2 text-amber-700 dark:text-amber-300 font-bold text-xs uppercase tracking-wider">
                   <Coffee className="w-4 h-4" />
-                  <span>Private 30-Minute Break</span>
+                  <span>Private {activeBreakLabel} Break</span>
                 </div>
                 <div className="text-3xl font-black font-mono text-amber-900 dark:text-amber-100 tracking-wider">
                   {Math.floor(breakSecondsLeft / 60).toString().padStart(2, '0')}:{(breakSecondsLeft % 60).toString().padStart(2, '0')}
                 </div>
                 <p className="text-[11px] text-amber-600 dark:text-amber-400 leading-relaxed">
-                  Screenshots & window tracking are 100% stopped for complete personal privacy.
+                  Screenshots &amp; window tracking are 100% stopped and will automatically resume when the break ends.
                 </p>
                 <button
                   onClick={() => endBreak()}
                   className="w-full mt-2 py-2.5 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs transition-all cursor-pointer shadow-sm"
                 >
-                  End Break Early & Resume Tracking
+                  End Break Early &amp; Resume Tracking
                 </button>
               </div>
             ) : !isDesktopApp && !isDesktopActive ? (
@@ -734,52 +747,33 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                 </p>
               </div>
             ) : (
-              <div className="flex flex-col gap-2">
-                {isClockedIn ? (
-                  <>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <button
-                        onClick={() => clockOut()}
-                        className="flex items-center justify-center py-3.5 px-4 rounded-2xl bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white font-bold text-xs gap-2 shadow-lg shadow-amber-500/25 transition-all cursor-pointer"
-                      >
-                        <Pause className="w-4 h-4 fill-current" />
-                        <span>Stop / Pause</span>
-                      </button>
-                      <button
-                        onClick={() => startBreak()}
-                        className="flex items-center justify-center py-3.5 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs gap-2 shadow-lg shadow-indigo-600/25 transition-all cursor-pointer"
-                      >
-                        <Coffee className="w-4 h-4" />
-                        <span>☕ Short Break (30m)</span>
-                      </button>
-                    </div>
-                    <p className="text-[11px] text-center text-gray-400 dark:text-zinc-500 select-none">
-                      Work tracking active • Take 30m break for total personal privacy
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <button
-                        onClick={() => clockIn()}
-                        className="flex items-center justify-center py-3.5 px-4 rounded-2xl bg-desktime-green hover:bg-emerald-600 active:bg-emerald-700 text-white font-bold text-xs gap-2 shadow-lg shadow-emerald-500/25 transition-all cursor-pointer"
-                      >
-                        <Play className="w-4 h-4 fill-current" />
-                        <span>Resume / Start</span>
-                      </button>
-                      <button
-                        onClick={() => startBreak()}
-                        className="flex items-center justify-center py-3.5 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs gap-2 shadow-lg shadow-indigo-600/25 transition-all cursor-pointer"
-                      >
-                        <Coffee className="w-4 h-4" />
-                        <span>☕ Short Break (30m)</span>
-                      </button>
-                    </div>
-                    <p className="text-[11px] text-center text-gray-400 dark:text-zinc-500 select-none">
-                      Timer paused • Tracked hours saved. Click to resume or take a 30m break.
-                    </p>
-                  </>
+              <div className="flex flex-col gap-2.5">
+                {!isClockedIn && (
+                  <button
+                    onClick={() => clockIn()}
+                    className="flex items-center justify-center py-3 px-4 rounded-2xl bg-desktime-green hover:bg-emerald-600 active:bg-emerald-700 text-white font-bold text-xs gap-2 shadow-lg shadow-emerald-500/25 transition-all cursor-pointer"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>Resume / Start Tracking</span>
+                  </button>
                 )}
+
+                <div className="grid grid-cols-3 gap-2">
+                  {breakOptions.map((opt) => (
+                    <button
+                      key={opt.minutes}
+                      type="button"
+                      onClick={() => startBreak(opt.minutes)}
+                      className="flex items-center justify-center py-3 px-2 rounded-2xl bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs gap-1.5 shadow-lg shadow-indigo-600/20 transition-all cursor-pointer"
+                    >
+                      <Coffee className="w-3.5 h-3.5 shrink-0" />
+                      <span>{opt.fullLabel}</span>
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-center text-gray-400 dark:text-zinc-500 select-none">
+                  Tracking pauses cleanly during breaks and resumes automatically when the timer ends.
+                </p>
               </div>
             )}
           </div>
@@ -843,96 +837,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
           >
             Apply Activity Switch
           </button>
-        </div>
-
-        {/* Today's Attendance & Time Summary Card */}
-        <div className="lg:col-span-1 bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-bold text-gray-900 dark:text-white">
-                Today's Summary
-              </h3>
-              <span className="text-xs px-2.5 py-1 rounded-full bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-zinc-400 font-semibold">
-                {new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}
-              </span>
-            </div>
-            <p className="text-sm text-gray-500 dark:text-zinc-400 mb-6">
-              Live breakdown of your active working hours and break durations.
-            </p>
-
-            <div className="space-y-3">
-              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/20">
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-emerald-500/10 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
-                    <Activity className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <span className="text-xs uppercase font-bold text-emerald-600 dark:text-emerald-400 tracking-wider block">
-                      Total Active Time
-                    </span>
-                    <span className="text-xs text-gray-500 dark:text-zinc-400">
-                      Overall productive focus
-                    </span>
-                  </div>
-                </div>
-                <span className="text-lg font-extrabold font-mono text-gray-900 dark:text-zinc-100">
-                  {formatTime(workSeconds)}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="p-3 rounded-2xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/20 flex flex-col justify-between">
-                  <div className="flex items-center gap-2 mb-1.5">
-                    <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                    <span className="text-[11px] uppercase font-bold text-blue-600 dark:text-blue-400 tracking-wider">
-                      Core Shift
-                    </span>
-                  </div>
-                  <span className="text-base font-extrabold font-mono text-gray-900 dark:text-zinc-100">
-                    {formatTime(coreSeconds)}
-                  </span>
-                </div>
-
-                <div className="p-3 rounded-2xl bg-purple-50/60 dark:bg-purple-950/20 border border-purple-100 dark:border-purple-900/20 flex flex-col justify-between">
-                  <div className="flex items-center gap-2 mb-1.5">
-                    <Moon className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-                    <span className="text-[11px] uppercase font-bold text-purple-600 dark:text-purple-400 tracking-wider">
-                      Passive / Overtime
-                    </span>
-                  </div>
-                  <span className="text-base font-extrabold font-mono text-gray-900 dark:text-zinc-100">
-                    {formatTime(passiveSeconds)}
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/20">
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-amber-500/10 flex items-center justify-center text-amber-600 dark:text-amber-400">
-                    <Coffee className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <span className="text-xs uppercase font-bold text-amber-600 dark:text-amber-400 tracking-wider block">
-                      Break / Idle Time
-                    </span>
-                    <span className="text-xs text-gray-500 dark:text-zinc-400">
-                      Inactivity & pauses
-                    </span>
-                  </div>
-                </div>
-                <span className="text-lg font-extrabold font-mono text-gray-900 dark:text-zinc-100">
-                  {formatTime(idleSeconds)}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className="pt-6 border-t border-gray-100 dark:border-zinc-800 flex items-center justify-between text-xs font-semibold text-gray-500 dark:text-zinc-400">
-            <span>Current Project</span>
-            <span className="font-bold text-gray-900 dark:text-zinc-200">
-              {currentProject ? currentProject.name : 'Internal'}
-            </span>
-          </div>
         </div>
       </div>
 
