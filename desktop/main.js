@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, Tray, Menu, desktopCapturer, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const { execSync } = require('child_process');
 
 // Disable hardware acceleration to eliminate black screen bugs and GPU driver RAM bloat
@@ -109,9 +110,96 @@ function showDesktopNotification(title, body) {
   }
 }
 
-// Silent Auto-Updater Configuration (Option 2 - Hands-free background updates)
+// PERMANENT SILENT AUTO-UPDATER (NEVER REMOVE OR DISABLE)
+// Ensures every employee automatically stays on the latest build silently in background without interrupting work.
 let autoUpdater = null;
 let isUpdating = false;
+let downloadedUpdateReady = false;
+let updateInstallPendingFocusRelease = false;
+let shouldStartSilentFromUpdate = false;
+
+function persistUpdateFlags(isUpdatingFlag, silentRelaunchFlag) {
+  try {
+    let existing = {};
+    if (fs.existsSync(configPath)) {
+      existing = JSON.parse(fs.readFileSync(configPath, 'utf8')) || {};
+    }
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        ...existing,
+        isUpdating: isUpdatingFlag,
+        silentRelaunch: silentRelaunchFlag,
+      }),
+      'utf8'
+    );
+  } catch (err) {
+    console.warn('Failed to persist update flags:', err.message);
+  }
+}
+
+function executeSilentInstallNow() {
+  if (!autoUpdater || !downloadedUpdateReady) return;
+  try {
+    const windowIsActivelyFocused = Boolean(
+      mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()
+    );
+    isUpdating = true;
+    app.isQuitting = true;
+    // Keep relaunch silent in system tray if user wasn't actively interacting with SR TRACK window
+    persistUpdateFlags(true, !windowIsActivelyFocused);
+
+    // Pause watchdog supervisor cleanly before NSIS installer replaces SR TRACK.exe
+    if (process.platform === 'win32') {
+      try {
+        execSync('taskkill /f /im wscript.exe', { stdio: 'ignore', timeout: 2000 });
+      } catch (e) {}
+    }
+
+    stopWindowWatcherProcess();
+    stopTrackingLoop();
+
+    console.log('🚀 [Auto-Updater] Applying silent background update and relaunching...');
+    setTimeout(() => {
+      autoUpdater.quitAndInstall(true, true);
+    }, 300);
+  } catch (err) {
+    isUpdating = false;
+    app.isQuitting = false;
+    persistUpdateFlags(false, false);
+    console.warn('⚠️ [Auto-Updater] Silent install failed, will apply on next exit:', err.message);
+  }
+}
+
+function applyDownloadedUpdateSilently(forceImmediate = false) {
+  if (!downloadedUpdateReady) return;
+  const windowIsActivelyFocused = Boolean(
+    mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()
+  );
+
+  // If user is actively looking/clicking inside SR TRACK window (unless forced), wait until they blur/hide it
+  if (!forceImmediate && windowIsActivelyFocused) {
+    if (!updateInstallPendingFocusRelease) {
+      updateInstallPendingFocusRelease = true;
+      console.log('⏳ [Auto-Updater] Update ready — waiting for window blur/hide so active work is not interrupted...');
+      const triggerOnce = () => {
+        if (updateInstallPendingFocusRelease) {
+          updateInstallPendingFocusRelease = false;
+          setTimeout(() => executeSilentInstallNow(), 800);
+        }
+      };
+      mainWindow.once('blur', triggerOnce);
+      mainWindow.once('hide', triggerOnce);
+      // Safety cap: apply in background after 2 minutes max if window stays open
+      setTimeout(triggerOnce, 120000);
+    }
+    return;
+  }
+
+  executeSilentInstallNow();
+}
+
 try {
   const updaterModule = require('electron-updater');
   autoUpdater = updaterModule.autoUpdater;
@@ -140,14 +228,20 @@ try {
   });
 
   autoUpdater.on('update-downloaded', (info) => {
-    console.log(`🎉 [Auto-Updater] Version v${info.version} downloaded silently. Ready to install on exit.`);
+    downloadedUpdateReady = true;
+    console.log(`🎉 [Auto-Updater] Version v${info.version} downloaded silently. Applying update cleanly in background...`);
+    applyDownloadedUpdateSilently(false);
   });
 } catch (e) {
   console.warn('⚠️ [Auto-Updater] electron-updater module initialization failed:', e.message);
 }
 
-function checkForAppUpdates() {
+function checkForAppUpdates(forceImmediateOnReady = false) {
   if (!app.isPackaged || !autoUpdater) return;
+  if (downloadedUpdateReady) {
+    applyDownloadedUpdateSilently(forceImmediateOnReady);
+    return;
+  }
   try {
     console.log('🔍 [Auto-Updater] Triggering background update check...');
     autoUpdater.checkForUpdates().catch((err) => {
@@ -210,6 +304,11 @@ function loadStoredSession() {
   try {
     if (fs.existsSync(configPath)) {
       const data = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      shouldStartSilentFromUpdate = !!data?.silentRelaunch;
+      // Always clear update flags on launch so supervisor.vbs stays active
+      if (data?.isUpdating || data?.silentRelaunch) {
+        persistUpdateFlags(false, false);
+      }
       if (data && data.token) {
         token = data.token;
         refreshToken = data.refreshToken || null;
@@ -1035,9 +1134,10 @@ async function syncAttendanceWithServer() {
 
 // Window creation
 function createWindow() {
-  // Start hidden only if explicitly started with --hidden or --background by supervisor
+  // Start hidden if started by supervisor OR if relaunched silently after a background auto-update
   const isHidden = process.argv.some(arg => arg.includes('--hidden') || arg.includes('--background'));
-  const shouldShow = !isHidden;
+  const shouldShow = !isHidden && !shouldStartSilentFromUpdate;
+  shouldStartSilentFromUpdate = false;
 
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -1286,7 +1386,7 @@ function updateTrayStatus() {
     label: '🔄 Check for Updates Now',
     click: () => {
       console.log('🔄 [Tray] User clicked Check for Updates Now.');
-      checkForAppUpdates();
+      checkForAppUpdates(true);
     },
   });
   menuItems.push({ type: 'separator' });
@@ -1368,6 +1468,79 @@ ipcMain.on('app:reload', () => {
       mainWindow.webContents.reloadIgnoringCache();
     });
   }
+});
+
+// Synchronous IPC: return native desktop Electron app version
+ipcMain.on('app:get-version', (event) => {
+  event.returnValue = app.getVersion();
+});
+
+// IPC listener: immediate / forced silent update requested by user click or Admin Force Update command
+let forceInstallInProgress = false;
+async function fallbackSilentSetupInstall() {
+  if (process.platform !== 'win32' || isUpdating) return;
+  try {
+    const setupUrl = `${PUBLIC_SERVER_URL}/updates/SR-TRACK-Setup.exe`;
+    const tmpSetup = path.join(os.tmpdir(), `SR-TRACK-Setup-${Date.now()}.exe`);
+    console.log('⬇️ [Auto-Updater Fallback] Downloading direct installer cleanly to temp:', tmpSetup);
+    const res = await fetch(setupUrl);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const arrayBuffer = await res.arrayBuffer();
+    fs.writeFileSync(tmpSetup, Buffer.from(arrayBuffer));
+
+    const windowIsActivelyFocused = Boolean(
+      mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()
+    );
+    isUpdating = true;
+    app.isQuitting = true;
+    persistUpdateFlags(true, !windowIsActivelyFocused);
+
+    try {
+      execSync('taskkill /f /im wscript.exe', { stdio: 'ignore', timeout: 2000 });
+    } catch (e) {}
+
+    stopWindowWatcherProcess();
+    stopTrackingLoop();
+
+    const { spawn } = require('child_process');
+    const child = spawn(tmpSetup, ['/S', '--force-run'], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.unref();
+    setTimeout(() => app.quit(), 400);
+  } catch (err) {
+    forceInstallInProgress = false;
+    isUpdating = false;
+    app.isQuitting = false;
+    persistUpdateFlags(false, false);
+    console.warn('⚠️ [Auto-Updater Fallback] Direct silent update failed:', err.message);
+  }
+}
+
+ipcMain.on('app:install-update', async () => {
+  if (!app.isPackaged || forceInstallInProgress || isUpdating) return;
+  forceInstallInProgress = true;
+  console.log('🚀 [Auto-Updater] Force / manual update triggered from app.');
+
+  if (downloadedUpdateReady) {
+    applyDownloadedUpdateSilently(true);
+    return;
+  }
+
+  checkForAppUpdates(true);
+
+  // If electron-updater still hasn't finished downloading/applying after 45s, trigger direct fallback installer
+  setTimeout(() => {
+    if (!isUpdating) {
+      if (downloadedUpdateReady) {
+        applyDownloadedUpdateSilently(true);
+      } else {
+        fallbackSilentSetupInstall();
+      }
+    }
+  }, 45000);
 });
 
 function handleAppLogout() {
@@ -1577,7 +1750,8 @@ app.whenReady().then(async () => {
     if (!token) {
       notifyIfLoggedOut();
     }
-    checkForAppUpdates();
+    // Wait 5 seconds after wake so Wi-Fi has time to reconnect before checking updates
+    setTimeout(() => checkForAppUpdates(false), 5000);
   });
 
   powerMonitor.on('lock-screen', () => {
@@ -1636,9 +1810,9 @@ app.whenReady().then(async () => {
     } catch (e) {}
   }, 5000);
 
-  // 7. Silent background auto-update checks (Option 2 - every 2 hours and on startup)
-  setTimeout(checkForAppUpdates, 15000);
-  setInterval(checkForAppUpdates, 2 * 60 * 60 * 1000);
+  // 7. Permanent silent background auto-update checks (startup + every 60 minutes)
+  setTimeout(() => checkForAppUpdates(false), 15000);
+  setInterval(() => checkForAppUpdates(false), 60 * 60 * 1000);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

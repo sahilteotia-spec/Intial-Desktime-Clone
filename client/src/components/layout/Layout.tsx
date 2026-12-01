@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { Sidebar } from './Sidebar';
 import { Navbar } from './Navbar';
 import { FirstLoginPasswordModal } from '../FirstLoginPasswordModal';
+import { AnnouncementBanner } from '../AnnouncementBanner';
 
 export const Layout: React.FC = () => {
   const { user, isLoading } = useAuth();
@@ -39,6 +40,7 @@ export const Layout: React.FC = () => {
       
       <div className="p-4 lg:ml-64 pt-20 transition-all duration-200">
         <main className="mx-auto max-w-7xl">
+          <AnnouncementBanner />
           <Outlet />
         </main>
       </div>

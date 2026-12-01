@@ -2,16 +2,45 @@ import React, { createContext, useContext, useState, useEffect, useRef, useCallb
 import { useAuth } from './AuthContext';
 import { useSocket } from './SocketContext';
 import toast from 'react-hot-toast';
+import { isVersionLessThan } from '../utils/version';
 
 export interface ProjectTask {
   id: string;
   name: string;
 }
 
+export interface AnnouncementBanner {
+  id: string;
+  title: string;
+  message: string;
+  actionLabel?: string;
+  actionUrl?: string;
+  severity: 'warning' | 'info' | 'success' | 'danger';
+  targetAudience: 'ALL' | 'OUTDATED_DESKTOP';
+  targetVersion?: string;
+  sendDesktopNotification: boolean;
+  isActive: boolean;
+  createdAt: string;
+  createdBy?: string;
+}
+
+export interface ForceUpdateState {
+  id: string;
+  targetVersion: string;
+  targetUserId: string | null;
+  requestedAt: string;
+  requestedBy?: string;
+}
+
 interface TimerContextType {
   isDesktopApp: boolean;
   isDesktopActive: boolean;
   desktopStatus: string;
+  userDesktopVersion: string | null;
+  latestDesktopVersion: string | null;
+  activeBanner: AnnouncementBanner | null;
+  dismissBanner: (bannerId: string) => void;
+  triggerSelfUpdate: (targetVersion?: string, fallbackUrl?: string) => void;
   isClockedIn: boolean;
   isIdle: boolean;
   isOnBreak: boolean;
@@ -50,6 +79,18 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const isDesktopApp = typeof window !== 'undefined' && !!(window as any).electronAPI;
   const [desktopStatus, setDesktopStatus] = useState<string>('OFFLINE');
   const [isDesktopActive, setIsDesktopActive] = useState<boolean>(false);
+  const [userDesktopVersion, setUserDesktopVersion] = useState<string | null>(() => {
+    try {
+      return (typeof window !== 'undefined' && (window as any).electronAPI?.getAppVersion?.()) || null;
+    } catch {
+      return null;
+    }
+  });
+  const [latestDesktopVersion, setLatestDesktopVersion] = useState<string | null>(null);
+  const [activeBanner, setActiveBanner] = useState<AnnouncementBanner | null>(null);
+  const userDesktopVersionRef = useRef<string | null>(userDesktopVersion);
+  const latestDesktopVersionRef = useRef<string | null>(null);
+  const desktopInstalledRef = useRef<boolean>(isDesktopApp);
 
   // Core States
   const [isClockedIn, setIsClockedIn] = useState(false);
@@ -134,6 +175,113 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   }, [user]);
 
+  const getEffectiveDesktopVersion = useCallback((): string | null => {
+    try {
+      const ipcVer = (typeof window !== 'undefined' && (window as any).electronAPI?.getAppVersion?.()) || null;
+      if (ipcVer) return ipcVer;
+    } catch {}
+    return userDesktopVersionRef.current;
+  }, []);
+
+  const dismissBanner = useCallback((bannerId: string) => {
+    try {
+      localStorage.setItem(`sr_dismissed_banner_${bannerId}`, 'true');
+    } catch {}
+    setActiveBanner((prev) => (prev?.id === bannerId ? null : prev));
+  }, []);
+
+  const triggerSelfUpdate = useCallback((targetVersion?: string, fallbackUrl?: string) => {
+    const electronAPI = typeof window !== 'undefined' ? (window as any).electronAPI : null;
+    if (electronAPI?.installUpdate) {
+      toast.success(`Downloading & installing SR TRACK v${targetVersion || 'latest'} silently in background...`, {
+        duration: 6000,
+      });
+      electronAPI.installUpdate(targetVersion);
+      return;
+    }
+    const url = fallbackUrl || 'https://steadyrabbit.duckdns.org/updates/SR-TRACK-Setup.exe';
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', 'SR-TRACK-Setup.exe');
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    toast.success('Downloading SR-TRACK-Setup.exe — double-click the downloaded file to finish updating!', {
+      duration: 8000,
+    });
+  }, []);
+
+  const applyIncomingBanner = useCallback(
+    (banner: AnnouncementBanner | null) => {
+      if (!banner || !banner.isActive) {
+        setActiveBanner(null);
+        return;
+      }
+
+      if (banner.targetAudience === 'OUTDATED_DESKTOP') {
+        if (!isDesktopApp && !desktopInstalledRef.current) {
+          setActiveBanner(null);
+          return;
+        }
+        const currentVer = getEffectiveDesktopVersion();
+        const targetVer = banner.targetVersion || latestDesktopVersionRef.current;
+        if (targetVer && !isVersionLessThan(currentVer, targetVer)) {
+          setActiveBanner(null);
+          return;
+        }
+      }
+
+      try {
+        if (localStorage.getItem(`sr_dismissed_banner_${banner.id}`) === 'true') {
+          setActiveBanner(null);
+          return;
+        }
+      } catch {}
+
+      setActiveBanner(banner);
+
+      if (banner.sendDesktopNotification) {
+        try {
+          const lastNotifiedId = localStorage.getItem('sr_notified_banner_id');
+          if (lastNotifiedId !== banner.id) {
+            localStorage.setItem('sr_notified_banner_id', banner.id);
+            const electronAPI = typeof window !== 'undefined' ? (window as any).electronAPI : null;
+            if (electronAPI?.showNotification) {
+              electronAPI.showNotification(banner.title, banner.message);
+            }
+          }
+        } catch {}
+      }
+    },
+    [getEffectiveDesktopVersion, isDesktopApp]
+  );
+
+  const processForceUpdateState = useCallback(
+    (forceState: ForceUpdateState | null) => {
+      if (!forceState || !forceState.id || !isDesktopApp) return;
+      if (forceState.targetUserId && forceState.targetUserId !== user?.id) return;
+
+      try {
+        if (localStorage.getItem('sr_last_force_update_id') === forceState.id) return;
+        localStorage.setItem('sr_last_force_update_id', forceState.id);
+      } catch {}
+
+      const currentVer = getEffectiveDesktopVersion();
+      if (!isVersionLessThan(currentVer, forceState.targetVersion)) return;
+
+      const electronAPI = typeof window !== 'undefined' ? (window as any).electronAPI : null;
+      if (electronAPI?.installUpdate) {
+        electronAPI.installUpdate(forceState.targetVersion);
+      } else if (electronAPI?.showNotification) {
+        electronAPI.showNotification(
+          `SR TRACK Update Available (v${forceState.targetVersion})`,
+          `Your app is on an older version${currentVer ? ` (v${currentVer})` : ''}. Click here to update to v${forceState.targetVersion}.`
+        );
+      }
+    },
+    [getEffectiveDesktopVersion, isDesktopApp, user?.id]
+  );
+
   // Synchronize with server DB status to guarantee today's work hours match actual calendar day
   const fetchServerStatus = useCallback(async () => {
     checkDayBoundary();
@@ -143,6 +291,31 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         const data = await res.json();
         if (data.desktopStatus) setDesktopStatus(data.desktopStatus);
         if (data.isDesktopActive !== undefined) setIsDesktopActive(data.isDesktopActive);
+        if (data.desktopInstalled !== undefined) {
+          desktopInstalledRef.current = Boolean(data.desktopInstalled) || isDesktopApp;
+        }
+        if (data.userDesktopVersion !== undefined) {
+          const nativeVer = (() => {
+            try {
+              return (typeof window !== 'undefined' && (window as any).electronAPI?.getAppVersion?.()) || null;
+            } catch {
+              return null;
+            }
+          })();
+          const resolvedVer = nativeVer || data.userDesktopVersion || null;
+          userDesktopVersionRef.current = resolvedVer;
+          setUserDesktopVersion(resolvedVer);
+        }
+        if (data.latestDesktopVersion) {
+          latestDesktopVersionRef.current = data.latestDesktopVersion;
+          setLatestDesktopVersion(data.latestDesktopVersion);
+        }
+        if (data.activeBanner !== undefined) {
+          applyIncomingBanner(data.activeBanner);
+        }
+        if (data.forceUpdateState) {
+          processForceUpdateState(data.forceUpdateState);
+        }
 
         // In web browser (!isDesktopApp), isClockedIn strictly mirrors whether the desktop app is active!
         if (!isDesktopApp) {
@@ -175,7 +348,7 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (err) {
       console.error("⏱️ Failed to sync timer state with server database", err);
     }
-  }, [checkDayBoundary, fetchWithAuth]);
+  }, [applyIncomingBanner, checkDayBoundary, fetchWithAuth, isDesktopApp, processForceUpdateState]);
 
   // Synchronize session details with native Electron agent if running inside Electron wrapper
   useEffect(() => {
@@ -814,12 +987,38 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     return () => clearInterval(interval);
   }, [user, socket, isDesktopApp, isClockedIn, isIdle, isOnBreak, currentProject, currentTask, activeEntryId]);
 
+  // Real-time Socket.IO listener for global admin banners and instant Force Update commands
+  useEffect(() => {
+    if (!socket) return;
+
+    const handleBannerPush = (banner: AnnouncementBanner) => {
+      applyIncomingBanner(banner);
+    };
+
+    const handleForceUpdatePush = (forceState: ForceUpdateState) => {
+      processForceUpdateState(forceState);
+    };
+
+    socket.on('announcement_banner', handleBannerPush);
+    socket.on('force_desktop_update', handleForceUpdatePush);
+
+    return () => {
+      socket.off('announcement_banner', handleBannerPush);
+      socket.off('force_desktop_update', handleForceUpdatePush);
+    };
+  }, [socket, applyIncomingBanner, processForceUpdateState]);
+
   return (
     <TimerContext.Provider
       value={{
         isDesktopApp,
         isDesktopActive,
         desktopStatus,
+        userDesktopVersion,
+        latestDesktopVersion,
+        activeBanner,
+        dismissBanner,
+        triggerSelfUpdate,
         isClockedIn,
         isIdle,
         isOnBreak,

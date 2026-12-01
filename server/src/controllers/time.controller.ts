@@ -7,6 +7,7 @@ import prisma from '../config/db';
 import redis from '../config/redis';
 import { EmailService } from '../services/email.service';
 import { resolveAutonomousCategory } from '../services/productivityDictionary';
+import { BannerService, getLatestDesktopVersion } from '../services/banner.service';
 import fs from 'fs';
 
 const trackSchema = z.object({
@@ -339,7 +340,12 @@ export class TimeController {
         }),
         prisma.user.findUnique({
           where: { id: userId },
-          select: { desktopStatus: true, lastDesktopPing: true, desktopInstalled: true },
+          select: {
+            desktopStatus: true,
+            lastDesktopPing: true,
+            desktopInstalled: true,
+            desktopAppVersion: true,
+          },
         }),
       ]);
 
@@ -429,11 +435,22 @@ export class TimeController {
         }
       }
 
+      const [latestDesktopVersion, activeBanner, forceUpdateState] = await Promise.all([
+        getLatestDesktopVersion(),
+        BannerService.getBannerForUser(Boolean(user?.desktopInstalled), user?.desktopAppVersion || null),
+        BannerService.getForceUpdateState(),
+      ]);
+
       res.status(200).json({
         status: 'success',
         isClockedIn: activeEntry !== null && (attendance ? !attendance.clockOut : false),
         desktopStatus: user?.desktopStatus || 'OFFLINE',
         isDesktopActive,
+        desktopInstalled: Boolean(user?.desktopInstalled),
+        userDesktopVersion: user?.desktopAppVersion || null,
+        latestDesktopVersion,
+        activeBanner,
+        forceUpdateState,
         lastDesktopPing: user?.lastDesktopPing || null,
         clockInTime: attendance ? attendance.clockIn : null,
         clockOutTime: attendance ? attendance.clockOut : null,

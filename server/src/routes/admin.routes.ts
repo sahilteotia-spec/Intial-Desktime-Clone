@@ -58,4 +58,10 @@ router.post('/productivity-rules', AdminController.createProductivityRule);
 router.delete('/productivity-rules/:id', AdminController.deleteProductivityRule);
 router.post('/productivity-rules/seed-presets', AdminController.seedPresetRules);
 
+// Announcement Banner & Force Update Controls
+router.get('/banner', AdminController.getBanner);
+router.put('/banner', AdminController.updateBanner);
+router.delete('/banner', AdminController.clearBanner);
+router.post('/desktop/force-update', AdminController.forceDesktopUpdate);
+
 export default router;

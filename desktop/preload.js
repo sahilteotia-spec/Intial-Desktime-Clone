@@ -33,4 +33,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('session:token-refreshed', (event, data) => callback(data));
   },
   reloadApp: () => ipcRenderer.send('app:reload'),
+  getAppVersion: () => ipcRenderer.sendSync('app:get-version'),
+  installUpdate: (targetVersion) => ipcRenderer.send('app:install-update', { targetVersion }),
 });

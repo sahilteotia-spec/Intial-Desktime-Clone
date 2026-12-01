@@ -6,6 +6,8 @@ import { AuthService } from '../services/auth.service';
 import { TimeService } from '../services/time.service';
 import { AppError } from '../middleware/errorHandler';
 import { getSmartCategory } from '../services/productivityDictionary';
+import { BannerService, getLatestDesktopVersion, AnnouncementBanner } from '../services/banner.service';
+import { getIO } from '../sockets/tracker.socket';
 
 // Schemas
 const createUserSchema = z.object({
@@ -1233,6 +1235,138 @@ export class AdminController {
       } catch (e) {}
 
       res.status(200).json({ status: 'success', discovered });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // Global Notification Banner & Desktop Update Prompt Controls
+  static async getBanner(req: Request, res: Response, next: NextFunction) {
+    try {
+      const [banner, latestDesktopVersion, forceUpdateState] = await Promise.all([
+        BannerService.getRawBanner(),
+        getLatestDesktopVersion(),
+        BannerService.getForceUpdateState(),
+      ]);
+      res.status(200).json({
+        status: 'success',
+        banner,
+        latestDesktopVersion,
+        forceUpdateState,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async updateBanner(req: Request, res: Response, next: NextFunction) {
+    try {
+      const schema = z.object({
+        title: z.string().min(1).max(160),
+        message: z.string().min(1).max(600),
+        actionLabel: z.string().max(60).optional(),
+        actionUrl: z.string().max(500).optional(),
+        severity: z.enum(['warning', 'info', 'success', 'danger']).default('info'),
+        targetAudience: z.enum(['ALL', 'OUTDATED_DESKTOP']).default('ALL'),
+        targetVersion: z.string().max(30).optional(),
+        sendDesktopNotification: z.boolean().default(true),
+        isActive: z.boolean().default(true),
+      });
+
+      const body = schema.parse(req.body);
+      const latestVersion = await getLatestDesktopVersion();
+
+      const banner: AnnouncementBanner = {
+        id: `banner-${Date.now()}`,
+        title: body.title.trim(),
+        message: body.message.trim(),
+        actionLabel: body.actionLabel?.trim() || undefined,
+        actionUrl: body.actionUrl?.trim() || undefined,
+        severity: body.severity,
+        targetAudience: body.targetAudience,
+        targetVersion: body.targetAudience === 'OUTDATED_DESKTOP' ? (body.targetVersion?.trim() || latestVersion) : undefined,
+        sendDesktopNotification: body.sendDesktopNotification,
+        isActive: body.isActive,
+        createdAt: new Date().toISOString(),
+        createdBy: req.user?.email || 'Admin',
+      };
+
+      await BannerService.saveBanner(banner);
+
+      const io = getIO();
+      if (io) {
+        io.emit('announcement_banner', banner);
+      }
+
+      res.status(200).json({ status: 'success', banner });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async clearBanner(req: Request, res: Response, next: NextFunction) {
+    try {
+      const banner = await BannerService.clearBanner(req.user?.email || 'Admin');
+      const io = getIO();
+      if (io) {
+        io.emit('announcement_banner', banner);
+      }
+      res.status(200).json({ status: 'success', banner });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async forceDesktopUpdate(req: Request, res: Response, next: NextFunction) {
+    try {
+      const bodySchema = z.object({
+        userId: z.string().nullable().optional(),
+        targetVersion: z.string().optional(),
+        alsoBroadcastBanner: z.boolean().optional().default(true),
+      });
+      const body = bodySchema.parse(req.body || {});
+      const latestVersion = body.targetVersion || (await getLatestDesktopVersion());
+
+      const forceState = await BannerService.setForceUpdateState({
+        id: `force-${Date.now()}`,
+        targetVersion: latestVersion,
+        targetUserId: body.userId || null,
+        requestedAt: new Date().toISOString(),
+        requestedBy: req.user?.email || 'Admin',
+      });
+
+      let updatedBanner: AnnouncementBanner | null = null;
+      if (body.alsoBroadcastBanner) {
+        updatedBanner = await BannerService.saveBanner({
+          id: `update-prompt-${Date.now()}`,
+          title: `SR TRACK Update Available (v${latestVersion})`,
+          message: `Your system is running on an older version of SR TRACK. Click here to update to v${latestVersion} now.`,
+          actionLabel: 'Click Here to Update',
+          actionUrl: 'https://steadyrabbit.duckdns.org/updates/SR-TRACK-Setup.exe',
+          severity: 'warning',
+          targetAudience: 'OUTDATED_DESKTOP',
+          targetVersion: latestVersion,
+          sendDesktopNotification: true,
+          isActive: true,
+          createdAt: new Date().toISOString(),
+          createdBy: req.user?.email || 'Admin',
+        });
+      }
+
+      const io = getIO();
+      if (io) {
+        io.emit('force_desktop_update', forceState);
+        if (updatedBanner) {
+          io.emit('announcement_banner', updatedBanner);
+        }
+      }
+
+      res.status(200).json({
+        status: 'success',
+        message: `Force update command dispatched for v${latestVersion}`,
+        forceUpdateState: forceState,
+        banner: updatedBanner,
+      });
     } catch (err) {
       next(err);
     }

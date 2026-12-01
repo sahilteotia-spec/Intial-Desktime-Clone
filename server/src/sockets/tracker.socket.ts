@@ -6,8 +6,12 @@ import prisma from '../config/db';
 
 // Keep track of socket-to-user mappings in memory for quick lookups on disconnect
 const socketToUserMap = new Map<string, string>();
+let ioInstance: Server | null = null;
+
+export const getIO = (): Server | null => ioInstance;
 
 export const initSocketHandler = (io: Server) => {
+  ioInstance = io;
   io.on('connection', (socket: Socket) => {
     console.log(`Socket connected: ${socket.id}`);
 

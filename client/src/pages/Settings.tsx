@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Settings as SettingsIcon, Save, RefreshCw, Eye, Image, Clock, AppWindow, Key, ShieldCheck, User as UserIcon, Lock, Plus, Trash2, Sparkles, Filter, Compass, Zap, Check, Search, Download, CheckCircle2, AlertTriangle, Laptop } from 'lucide-react';
+import { Settings as SettingsIcon, Save, RefreshCw, Eye, Image, Clock, AppWindow, Key, ShieldCheck, User as UserIcon, Lock, Plus, Trash2, Sparkles, Filter, Compass, Zap, Check, Search, Download, CheckCircle2, AlertTriangle, Laptop, Megaphone, Send, Bell } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { isVersionGte } from '../utils/version';
 
 interface Team {
   id: string;
@@ -74,23 +75,22 @@ export const Settings: React.FC = () => {
   const [isSavingRule, setIsSavingRule] = useState(false);
 
   const [appUsers, setAppUsers] = useState<AdminUserVersion[]>([]);
-  const [latestVersion, setLatestVersion] = useState('1.0.11');
+  const [latestVersion, setLatestVersion] = useState('1.0.12');
   const [isLoading, setIsLoading] = useState(user?.role === 'ADMIN');
   const [isSaving, setIsSaving] = useState(false);
 
-  const isVersionGte = (installed?: string | null, target?: string | null): boolean => {
-    if (!installed || !target) return false;
-    const parse = (v: string) => v.replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
-    const a = parse(installed);
-    const b = parse(target);
-    for (let i = 0; i < Math.max(a.length, b.length); i++) {
-      const numA = a[i] || 0;
-      const numB = b[i] || 0;
-      if (numA > numB) return true;
-      if (numA < numB) return false;
-    }
-    return true;
-  };
+  // Global Notification Banner & Force Update states (Admin)
+  const [bannerIsActive, setBannerIsActive] = useState(false);
+  const [bannerTitle, setBannerTitle] = useState('SR TRACK Update Available');
+  const [bannerMessage, setBannerMessage] = useState('Your system is running on a previous version of SR TRACK. Click here to update to the latest version.');
+  const [bannerActionLabel, setBannerActionLabel] = useState('Click Here to Update');
+  const [bannerActionUrl, setBannerActionUrl] = useState('https://steadyrabbit.duckdns.org/updates/SR-TRACK-Setup.exe');
+  const [bannerSeverity, setBannerSeverity] = useState<'warning' | 'info' | 'success' | 'danger'>('warning');
+  const [bannerAudience, setBannerAudience] = useState<'ALL' | 'OUTDATED_DESKTOP'>('OUTDATED_DESKTOP');
+  const [bannerTargetVersion, setBannerTargetVersion] = useState('1.0.12');
+  const [bannerSendDesktopPopup, setBannerSendDesktopPopup] = useState(true);
+  const [isSavingBanner, setIsSavingBanner] = useState(false);
+  const [isForcingUpdate, setIsForcingUpdate] = useState(false);
 
   const formatSecToHours = (sec: number) => {
     if (!sec || sec < 60) return `${sec || 0}s`;
@@ -136,12 +136,13 @@ export const Settings: React.FC = () => {
     }
     setIsLoading(true);
     try {
-      const [settingsRes, teamsRes, rulesRes, discoveredRes, usersRes] = await Promise.all([
+      const [settingsRes, teamsRes, rulesRes, discoveredRes, usersRes, bannerRes] = await Promise.all([
         fetchWithAuth('/api/admin/settings').catch(() => null),
         fetchWithAuth('/api/admin/teams').catch(() => null),
         fetchWithAuth('/api/admin/productivity-rules').catch(() => null),
         fetchWithAuth('/api/admin/productivity-rules/discovered').catch(() => null),
         fetchWithAuth('/api/admin/users').catch(() => null),
+        fetchWithAuth('/api/admin/banner').catch(() => null),
       ]);
 
       if (settingsRes && settingsRes.ok) {
@@ -184,6 +185,21 @@ export const Settings: React.FC = () => {
         }
       }
 
+      if (bannerRes && bannerRes.ok) {
+        const bData = await bannerRes.json();
+        if (bData.banner) {
+          setBannerIsActive(Boolean(bData.banner.isActive));
+          setBannerTitle(bData.banner.title || '');
+          setBannerMessage(bData.banner.message || '');
+          setBannerActionLabel(bData.banner.actionLabel || '');
+          setBannerActionUrl(bData.banner.actionUrl || '');
+          setBannerSeverity(bData.banner.severity || 'warning');
+          setBannerAudience(bData.banner.targetAudience || 'OUTDATED_DESKTOP');
+          setBannerTargetVersion(bData.banner.targetVersion || bData.latestDesktopVersion || latestVersion);
+          setBannerSendDesktopPopup(bData.banner.sendDesktopNotification !== false);
+        }
+      }
+
       try {
         const vRes = await fetch(`/updates/latest.yml?t=${Date.now()}`, { cache: 'no-store' });
         if (vRes.ok) {
@@ -211,6 +227,101 @@ export const Settings: React.FC = () => {
   useEffect(() => {
     fetchSettings();
   }, [user?.role]);
+
+  const applyOutdatedUpdatePreset = () => {
+    setBannerTitle(`SR TRACK Update Available (v${latestVersion})`);
+    setBannerMessage(`Your system is running on a previous version of SR TRACK. Click here to update to v${latestVersion}.`);
+    setBannerActionLabel('Click Here to Update');
+    setBannerActionUrl('https://steadyrabbit.duckdns.org/updates/SR-TRACK-Setup.exe');
+    setBannerSeverity('warning');
+    setBannerAudience('OUTDATED_DESKTOP');
+    setBannerTargetVersion(latestVersion);
+    setBannerSendDesktopPopup(true);
+  };
+
+  const handleSaveBanner = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bannerTitle.trim() || !bannerMessage.trim()) {
+      toast.error('Please enter both a notification title and message.');
+      return;
+    }
+    setIsSavingBanner(true);
+    try {
+      const res = await fetchWithAuth('/api/admin/banner', {
+        method: 'PUT',
+        body: JSON.stringify({
+          title: bannerTitle.trim(),
+          message: bannerMessage.trim(),
+          actionLabel: bannerActionLabel.trim() || undefined,
+          actionUrl: bannerActionUrl.trim() || undefined,
+          severity: bannerSeverity,
+          targetAudience: bannerAudience,
+          targetVersion: bannerAudience === 'OUTDATED_DESKTOP' ? (bannerTargetVersion.trim() || latestVersion) : undefined,
+          sendDesktopNotification: bannerSendDesktopPopup,
+          isActive: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Failed to publish notification banner');
+      setBannerIsActive(true);
+      toast.success('Notification banner published to employees!');
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to publish banner');
+    } finally {
+      setIsSavingBanner(false);
+    }
+  };
+
+  const handleClearBanner = async () => {
+    setIsSavingBanner(true);
+    try {
+      const res = await fetchWithAuth('/api/admin/banner', { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Failed to clear banner');
+      setBannerIsActive(false);
+      toast.success('Active notification banner cleared.');
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to clear banner');
+    } finally {
+      setIsSavingBanner(false);
+    }
+  };
+
+  const handleForceUpdate = async (targetUserId?: string, employeeName?: string) => {
+    setIsForcingUpdate(true);
+    try {
+      const res = await fetchWithAuth('/api/admin/desktop/force-update', {
+        method: 'POST',
+        body: JSON.stringify({
+          userId: targetUserId || null,
+          targetVersion: latestVersion,
+          alsoBroadcastBanner: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Failed to trigger force update');
+      if (data.banner) {
+        setBannerIsActive(true);
+        setBannerTitle(data.banner.title);
+        setBannerMessage(data.banner.message);
+        setBannerActionLabel(data.banner.actionLabel || 'Click Here to Update');
+        setBannerActionUrl(data.banner.actionUrl || 'https://steadyrabbit.duckdns.org/updates/SR-TRACK-Setup.exe');
+        setBannerSeverity('warning');
+        setBannerAudience('OUTDATED_DESKTOP');
+        setBannerTargetVersion(latestVersion);
+        setBannerSendDesktopPopup(true);
+      }
+      toast.success(
+        targetUserId
+          ? `Force update & notification pushed to ${employeeName || 'employee'} for v${latestVersion}!`
+          : `Force update & update banner pushed to all outdated workstations (v${latestVersion})!`
+      );
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to dispatch force update');
+    } finally {
+      setIsForcingUpdate(false);
+    }
+  };
 
   const handleAddRule = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1045,19 +1156,21 @@ export const Settings: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              <a
-                href="https://steadyrabbit.duckdns.org/updates/SR%20TRACK.exe"
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-zinc-300 hover:bg-gray-200 text-xs font-bold transition-all"
-                download
+              <button
+                type="button"
+                onClick={() => handleForceUpdate()}
+                disabled={isForcingUpdate}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow transition-all cursor-pointer disabled:opacity-50"
+                title="Trigger immediate silent auto-update on v1.0.12+ clients and send an update popup banner to older versions"
               >
-                <Download className="w-3.5 h-3.5" /> Download Installer (.exe)
-              </a>
+                <Zap className="w-3.5 h-3.5" /> {isForcingUpdate ? 'Dispatching...' : 'Force Update All Outdated'}
+              </button>
               <a
-                href="https://steadyrabbit.duckdns.org/updates/SR-TRACK.zip"
+                href="https://steadyrabbit.duckdns.org/updates/SR-TRACK-Setup.exe"
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300 border border-emerald-500/20 hover:bg-emerald-100 text-xs font-bold transition-all"
                 download
               >
-                <Download className="w-3.5 h-3.5 text-emerald-600" /> Download Bundle (.zip)
+                <Download className="w-3.5 h-3.5 text-emerald-600" /> Download Latest Installer (.exe)
               </a>
             </div>
           </div>
@@ -1077,7 +1190,7 @@ export const Settings: React.FC = () => {
             <div className="p-4 rounded-2xl bg-gray-50 dark:bg-zinc-800/40 border border-gray-100 dark:border-zinc-800">
               <span className="text-xs text-gray-400 block mb-1">Background Rollout</span>
               <span className="text-xs font-medium text-gray-500 dark:text-zinc-400 mt-1 block">
-                Workstations auto-check updates every 2 hours and apply v{latestVersion} silently.
+                Workstations check every hour &amp; install v{latestVersion} silently without interrupting work.
               </span>
             </div>
           </div>
@@ -1091,6 +1204,7 @@ export const Settings: React.FC = () => {
                   <th className="py-3 px-4">Department</th>
                   <th className="py-3 px-4">Installed Version</th>
                   <th className="py-3 px-4">Rollout Status</th>
+                  <th className="py-3 px-4 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
@@ -1125,12 +1239,200 @@ export const Settings: React.FC = () => {
                           </span>
                         )}
                       </td>
+                      <td className="py-3 px-4 text-right">
+                        {emp.desktopInstalled && !isLatest ? (
+                          <button
+                            type="button"
+                            onClick={() => handleForceUpdate(emp.id, emp.firstName)}
+                            disabled={isForcingUpdate}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <Zap className="w-3 h-3" /> Push Update
+                          </button>
+                        ) : (
+                          <span className="text-gray-300 dark:text-zinc-700">—</span>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* CARD 5: Broadcast Notification Banner & Popup (Admin Only) */}
+      {user?.role === 'ADMIN' && (
+        <div className="bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800 space-y-6">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+            <div>
+              <h3 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                <Megaphone className="w-5 h-5 text-desktime-green" /> Broadcast Notification Banner &amp; Desktop Popup
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-zinc-400 mt-1">
+                Send a clickable top banner &amp; Windows notification popup to all employees or only workstations on older versions.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <span
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold ${
+                  bannerIsActive
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                    : 'bg-gray-100 text-gray-500 dark:bg-zinc-800 dark:text-zinc-400'
+                }`}
+              >
+                <Bell className="w-3.5 h-3.5" /> {bannerIsActive ? 'Banner Active' : 'No Active Banner'}
+              </span>
+              <button
+                type="button"
+                onClick={applyOutdatedUpdatePreset}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-950/30 dark:text-amber-300 border border-amber-500/20 text-xs font-bold transition-all cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" /> Preset: Outdated Version Update Alert
+              </button>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveBanner} className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 dark:text-zinc-400 mb-1">
+                  Notification Title
+                </label>
+                <input
+                  type="text"
+                  value={bannerTitle}
+                  onChange={(e) => setBannerTitle(e.target.value)}
+                  placeholder="e.g., SR TRACK Update Available"
+                  required
+                  className="w-full rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800 px-3 py-2 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-desktime-green"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 dark:text-zinc-400 mb-1">
+                    Target Audience
+                  </label>
+                  <select
+                    value={bannerAudience}
+                    onChange={(e) => setBannerAudience(e.target.value as 'ALL' | 'OUTDATED_DESKTOP')}
+                    className="w-full rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800 px-3 py-2 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-desktime-green"
+                  >
+                    <option value="OUTDATED_DESKTOP">Outdated Versions Only</option>
+                    <option value="ALL">All Employees</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 dark:text-zinc-400 mb-1">
+                    Style / Severity
+                  </label>
+                  <select
+                    value={bannerSeverity}
+                    onChange={(e) => setBannerSeverity(e.target.value as 'warning' | 'info' | 'success' | 'danger')}
+                    className="w-full rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800 px-3 py-2 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-desktime-green"
+                  >
+                    <option value="warning">Warning (Amber)</option>
+                    <option value="info">Info (Blue)</option>
+                    <option value="success">Success (Green)</option>
+                    <option value="danger">Urgent (Red)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-gray-600 dark:text-zinc-400 mb-1">
+                Message Body
+              </label>
+              <textarea
+                rows={2}
+                value={bannerMessage}
+                onChange={(e) => setBannerMessage(e.target.value)}
+                placeholder="e.g., Your system is running on a previous version of SR TRACK. Click here to update."
+                required
+                className="w-full rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800 px-3 py-2 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-desktime-green"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 dark:text-zinc-400 mb-1">
+                  Button Label (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={bannerActionLabel}
+                  onChange={(e) => setBannerActionLabel(e.target.value)}
+                  placeholder="Click Here to Update"
+                  className="w-full rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800 px-3 py-2 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-desktime-green"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 dark:text-zinc-400 mb-1">
+                  Click URL (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={bannerActionUrl}
+                  onChange={(e) => setBannerActionUrl(e.target.value)}
+                  placeholder="https://steadyrabbit.duckdns.org/updates/SR-TRACK-Setup.exe"
+                  className="w-full rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800 px-3 py-2 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-desktime-green"
+                />
+              </div>
+
+              {bannerAudience === 'OUTDATED_DESKTOP' && (
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 dark:text-zinc-400 mb-1">
+                    Minimum Up-to-Date Version
+                  </label>
+                  <input
+                    type="text"
+                    value={bannerTargetVersion}
+                    onChange={(e) => setBannerTargetVersion(e.target.value)}
+                    placeholder={latestVersion}
+                    className="w-full rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800 px-3 py-2 text-sm font-mono text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-desktime-green"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-gray-700 dark:text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bannerSendDesktopPopup}
+                  onChange={(e) => setBannerSendDesktopPopup(e.target.checked)}
+                  className="rounded border-gray-300 text-desktime-green focus:ring-desktime-green"
+                />
+                Also send native Windows desktop toast popup
+              </label>
+
+              <div className="flex items-center gap-2">
+                {bannerIsActive && (
+                  <button
+                    type="button"
+                    onClick={handleClearBanner}
+                    disabled={isSavingBanner}
+                    className="px-4 py-2 rounded-xl border border-gray-200 dark:border-zinc-700 text-gray-600 dark:text-zinc-300 hover:bg-gray-100 dark:hover:bg-zinc-800 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    Clear Active Banner
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={isSavingBanner}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-desktime-green hover:bg-desktime-darkGreen text-white text-xs font-bold shadow transition-all cursor-pointer disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" /> {isSavingBanner ? 'Sending...' : 'Publish Notification Banner'}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
         </>
