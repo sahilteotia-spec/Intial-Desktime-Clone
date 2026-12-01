@@ -52,6 +52,15 @@ interface TimerContextType {
   passiveSeconds: number;
   idleSeconds: number;
   totalSeconds: number;
+  arrivalTime: string | null;
+  leftTime: string | null;
+  productiveSeconds: number;
+  unproductiveSeconds: number;
+  neutralSeconds: number;
+  projectsSeconds: number;
+  timeAtWorkSeconds: number;
+  effectivenessPct: number;
+  productivityPct: number;
   clockIn: () => Promise<void>;
   clockOut: () => Promise<void>;
   startBreak: () => Promise<void>;
@@ -106,6 +115,15 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [coreSeconds, setCoreSeconds] = useState(0);
   const [passiveSeconds, setPassiveSeconds] = useState(0);
   const [idleSeconds, setIdleSeconds] = useState(0);
+  const [arrivalTime, setArrivalTime] = useState<string | null>(null);
+  const [leftTime, setLeftTime] = useState<string | null>(null);
+  const [productiveSeconds, setProductiveSeconds] = useState(0);
+  const [unproductiveSeconds, setUnproductiveSeconds] = useState(0);
+  const [neutralSeconds, setNeutralSeconds] = useState(0);
+  const [projectsSeconds, setProjectsSeconds] = useState(0);
+  const [timeAtWorkSeconds, setTimeAtWorkSeconds] = useState(0);
+  const [effectivenessPct, setEffectivenessPct] = useState(0);
+  const [productivityPct, setProductivityPct] = useState(0);
 
   // Configuration thresholds
   const [idleThreshold, setIdleThreshold] = useState(300); // 5 minutes default
@@ -164,6 +182,15 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       setCoreSeconds(0);
       setPassiveSeconds(0);
       setIdleSeconds(0);
+      setArrivalTime(null);
+      setLeftTime(null);
+      setProductiveSeconds(0);
+      setUnproductiveSeconds(0);
+      setNeutralSeconds(0);
+      setProjectsSeconds(0);
+      setTimeAtWorkSeconds(0);
+      setEffectivenessPct(0);
+      setProductivityPct(0);
       const isDesktopApp = typeof window !== 'undefined' && !!(window as any).electronAPI;
       const day = new Date().getDay();
       const isWeekend = day === 0 || day === 6;
@@ -335,6 +362,15 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         if (data.todayPassiveSeconds !== undefined) {
           setPassiveSeconds(data.todayPassiveSeconds);
         }
+        if (data.arrivalTime !== undefined) setArrivalTime(data.arrivalTime);
+        if (data.leftTime !== undefined) setLeftTime(data.leftTime);
+        if (data.todayProductiveSeconds !== undefined) setProductiveSeconds(data.todayProductiveSeconds);
+        if (data.todayUnproductiveSeconds !== undefined) setUnproductiveSeconds(data.todayUnproductiveSeconds);
+        if (data.todayNeutralSeconds !== undefined) setNeutralSeconds(data.todayNeutralSeconds);
+        if (data.todayProjectsSeconds !== undefined) setProjectsSeconds(data.todayProjectsSeconds);
+        if (data.todayTimeAtWorkSeconds !== undefined) setTimeAtWorkSeconds(data.todayTimeAtWorkSeconds);
+        if (data.todayEffectivenessPct !== undefined) setEffectivenessPct(data.todayEffectivenessPct);
+        if (data.todayProductivityPct !== undefined) setProductivityPct(data.todayProductivityPct);
 
         if (data.trackingState) {
           if (data.trackingState.project) {
@@ -913,8 +949,13 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
       if (isIdleRef.current) {
         setIdleSeconds((prev) => prev + 1);
+        setTimeAtWorkSeconds((prev) => prev + 1);
       } else {
         setWorkSeconds((prev) => prev + 1);
+        setTimeAtWorkSeconds((prev) => prev + 1);
+        if (currentProject?.id) {
+          setProjectsSeconds((prev) => prev + 1);
+        }
         const now = new Date();
         const currentHours = now.getHours() + now.getMinutes() / 60;
         const [startH, startM] = (shiftHoursRef.current.start || '09:00').split(':').map(Number);
@@ -1030,6 +1071,15 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         passiveSeconds,
         idleSeconds,
         totalSeconds: workSeconds + idleSeconds,
+        arrivalTime,
+        leftTime,
+        productiveSeconds,
+        unproductiveSeconds,
+        neutralSeconds,
+        projectsSeconds,
+        timeAtWorkSeconds,
+        effectivenessPct,
+        productivityPct,
         clockIn,
         clockOut,
         startBreak,

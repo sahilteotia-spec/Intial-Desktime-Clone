@@ -8,6 +8,7 @@ import redis from '../config/redis';
 import { EmailService } from '../services/email.service';
 import { resolveAutonomousCategory } from '../services/productivityDictionary';
 import { BannerService, getLatestDesktopVersion } from '../services/banner.service';
+import { calculateMetricsFromRecords, getUserDailyDesktimeSummary } from '../services/desktimeMetrics.service';
 import fs from 'fs';
 
 const trackSchema = z.object({
@@ -341,6 +342,8 @@ export class TimeController {
         prisma.user.findUnique({
           where: { id: userId },
           select: {
+            id: true,
+            teamId: true,
             desktopStatus: true,
             lastDesktopPing: true,
             desktopInstalled: true,
@@ -355,11 +358,6 @@ export class TimeController {
         user.lastDesktopPing &&
         (Date.now() - new Date(user.lastDesktopPing).getTime()) < 3 * 60 * 1000
       );
-
-      const [startH, startM] = (settings?.workStartHour || '09:00').split(':').map(Number);
-      const [endH, endM] = (settings?.workEndHour || '20:00').split(':').map(Number);
-      const workStart = startH + (startM || 0) / 60;
-      const workEnd = endH + (endM || 0) / 60;
 
       let activeEntry = await prisma.timeEntry.findFirst({
         where: { userId, endTime: null },
@@ -390,50 +388,37 @@ export class TimeController {
         }
       }
 
-      // Calculate today's total accumulated work time and idle time from DB
-      const todayEntries = await prisma.timeEntry.findMany({
-        where: {
-          userId,
-          startTime: { gte: today },
+      // Compute full DeskTime-style metrics cleanly via shared service
+      const [todayEntries, todayActivityLogs, allRules] = await Promise.all([
+        prisma.timeEntry.findMany({
+          where: { userId, startTime: { gte: today } },
+          orderBy: { startTime: 'asc' },
+        }),
+        prisma.activityLog.findMany({
+          where: { userId, timestamp: { gte: today } },
+          select: { appName: true, windowTitle: true, duration: true, category: true, timestamp: true },
+          orderBy: { timestamp: 'asc' },
+        }),
+        (prisma as any).teamProductivityRule.findMany(),
+      ]);
+
+      const metrics = calculateMetricsFromRecords({
+        dayStart: today,
+        isToday: true,
+        userObj: {
+          id: userId,
+          teamId: user?.teamId || null,
+          desktopStatus: user?.desktopStatus,
+          lastDesktopPing: user?.lastDesktopPing,
         },
+        attendance: attendance ? { clockIn: attendance.clockIn, clockOut: attendance.clockOut } : null,
+        entries: todayEntries,
+        activityLogs: todayActivityLogs,
+        allRules,
+        workStartHour: settings?.workStartHour || '09:00',
+        workEndHour: settings?.workEndHour || '20:00',
+        includeTimeline: false,
       });
-
-      let todayWorkSeconds = 0;
-      let todayIdleSeconds = 0;
-      let todayCoreSeconds = 0;
-      let todayPassiveSeconds = 0;
-      for (const entry of todayEntries) {
-        let end = entry.endTime ? entry.endTime.getTime() : Date.now();
-        if (!entry.endTime && user?.lastDesktopPing) {
-          const pingMs = new Date(user.lastDesktopPing).getTime();
-          const diffMins = (Date.now() - pingMs) / 60000;
-          if (diffMins >= 5) {
-            end = Math.max(entry.startTime.getTime(), pingMs);
-          }
-        }
-        if (end < entry.startTime.getTime()) {
-          end = entry.startTime.getTime();
-        }
-        const duration = Math.max(0, Math.floor((end - entry.startTime.getTime()) / 1000));
-        if (entry.isIdle) {
-          todayIdleSeconds += duration;
-        } else {
-          todayWorkSeconds += duration;
-
-          const entryDay = entry.startTime.getDay();
-          const isEntryWeekend = entryDay === 0 || entryDay === 6;
-          const startHour = entry.startTime.getHours() + entry.startTime.getMinutes() / 60;
-          const isCore = !isEntryWeekend && (workStart <= workEnd
-            ? (startHour >= workStart && startHour < workEnd)
-            : (startHour >= workStart || startHour < workEnd));
-
-          if (isCore) {
-            todayCoreSeconds += duration;
-          } else {
-            todayPassiveSeconds += duration;
-          }
-        }
-      }
 
       const [latestDesktopVersion, activeBanner, forceUpdateState] = await Promise.all([
         getLatestDesktopVersion(),
@@ -454,11 +439,20 @@ export class TimeController {
         lastDesktopPing: user?.lastDesktopPing || null,
         clockInTime: attendance ? attendance.clockIn : null,
         clockOutTime: attendance ? attendance.clockOut : null,
-        todayWorkSeconds,
-        todayIdleSeconds,
-        todayCoreSeconds,
-        todayPassiveSeconds,
-        todayTotalSeconds: todayWorkSeconds + todayIdleSeconds,
+        todayWorkSeconds: metrics.desktimeSeconds,
+        todayIdleSeconds: metrics.idleSeconds,
+        todayCoreSeconds: metrics.coreSeconds,
+        todayPassiveSeconds: metrics.passiveSeconds,
+        todayTotalSeconds: metrics.desktimeSeconds + metrics.idleSeconds,
+        arrivalTime: metrics.arrivalTime,
+        leftTime: metrics.leftTime,
+        todayProductiveSeconds: metrics.productiveSeconds,
+        todayUnproductiveSeconds: metrics.unproductiveSeconds,
+        todayNeutralSeconds: metrics.neutralSeconds,
+        todayProjectsSeconds: metrics.projectsSeconds,
+        todayTimeAtWorkSeconds: metrics.timeAtWorkSeconds,
+        todayEffectivenessPct: metrics.effectivenessPct,
+        todayProductivityPct: metrics.productivityPct,
         trackingState: activeEntry ? {
           entryId: activeEntry.id,
           project: activeEntry.project ? { id: activeEntry.project.id, name: activeEntry.project.name } : null,
@@ -467,6 +461,27 @@ export class TimeController {
           isIdle: activeEntry.isIdle,
         } : null,
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async getDailySummary(req: Request, res: Response, next: NextFunction) {
+    try {
+      const requestedUserId = typeof req.query.userId === 'string' && req.query.userId ? req.query.userId : req.user!.userId;
+      const dateStr = typeof req.query.date === 'string' && req.query.date ? req.query.date : undefined;
+
+      // Only Admins can query another employee's daily metrics breakdown
+      if (requestedUserId !== req.user!.userId && req.user!.role !== 'ADMIN') {
+        throw new AppError('Access denied to view another user summary', 403);
+      }
+
+      const summary = await getUserDailyDesktimeSummary(requestedUserId, dateStr);
+      if (!summary) {
+        throw new AppError('User not found', 404);
+      }
+
+      res.status(200).json({ status: 'success', summary });
     } catch (err) {
       next(err);
     }

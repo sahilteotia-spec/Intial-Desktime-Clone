@@ -7,6 +7,7 @@ import { TimeService } from '../services/time.service';
 import { AppError } from '../middleware/errorHandler';
 import { getSmartCategory } from '../services/productivityDictionary';
 import { BannerService, getLatestDesktopVersion, AnnouncementBanner } from '../services/banner.service';
+import { calculateMetricsFromRecords } from '../services/desktimeMetrics.service';
 import { getIO } from '../sockets/tracker.socket';
 
 // Schemas
@@ -816,7 +817,7 @@ export class AdminController {
       const today = new Date();
       today.setHours(0, 0, 0, 0);
 
-      const [settings, employees, todayAttendances] = await Promise.all([
+      const [settings, employees, todayAttendances, todayEntries, todayLogs, allRules] = await Promise.all([
         prisma.settings.findUnique({ where: { id: 'global' } }),
         prisma.user.findMany({
           where: { isActive: true },
@@ -826,7 +827,31 @@ export class AdminController {
         prisma.attendance.findMany({
           where: { date: today },
         }),
+        prisma.timeEntry.findMany({
+          where: { startTime: { gte: today } },
+          orderBy: { startTime: 'asc' },
+        }),
+        prisma.activityLog.findMany({
+          where: { timestamp: { gte: today } },
+          select: { userId: true, appName: true, windowTitle: true, duration: true, category: true, timestamp: true },
+          orderBy: { timestamp: 'asc' },
+        }),
+        (prisma as any).teamProductivityRule.findMany(),
       ]);
+
+      const entriesByUser = new Map<string, typeof todayEntries>();
+      for (const e of todayEntries) {
+        const list = entriesByUser.get(e.userId) || [];
+        list.push(e);
+        entriesByUser.set(e.userId, list);
+      }
+
+      const logsByUser = new Map<string, typeof todayLogs>();
+      for (const l of todayLogs) {
+        const list = logsByUser.get(l.userId) || [];
+        list.push(l);
+        logsByUser.set(l.userId, list);
+      }
 
       const attendanceMap = new Map(todayAttendances.map((a) => [a.userId, a]));
       const onlineStates = await TimeService.getOnlineUsers();
@@ -862,6 +887,24 @@ export class AdminController {
         const kill = forceKilledMap.get(u.id);
         const comp = calculateAppCompliance(u, settings, live, undefined, kill);
 
+        const userMetrics = calculateMetricsFromRecords({
+          dayStart: today,
+          isToday: true,
+          userObj: {
+            id: u.id,
+            teamId: u.teamId || null,
+            desktopStatus: u.desktopStatus,
+            lastDesktopPing: u.lastDesktopPing,
+          },
+          attendance: att ? { clockIn: att.clockIn, clockOut: att.clockOut } : null,
+          entries: entriesByUser.get(u.id) || [],
+          activityLogs: logsByUser.get(u.id) || [],
+          allRules,
+          workStartHour: settings?.workStartHour || '09:00',
+          workEndHour: settings?.workEndHour || '20:00',
+          includeTimeline: false,
+        });
+
         return {
           userId: u.id,
           email: u.email,
@@ -879,12 +922,27 @@ export class AdminController {
           desktopAppVersion: u.desktopAppVersion,
           screenshotsEnabled: (u as any).screenshotsEnabled !== false,
           compliance: comp,
+          todayMetrics: userMetrics,
           clockInLatitude: att?.clockInLatitude ?? (live?.clockInLatitude || null),
           clockInLongitude: att?.clockInLongitude ?? (live?.clockInLongitude || null),
           locationFlagged: att?.locationFlagged ?? (live?.locationFlagged || false),
           locationSource: (att as any)?.locationSource || live?.locationSource || 'ISP_IP',
         };
       });
+
+      const activeTrackedUsers = users.filter((u) => u.todayMetrics.timeAtWorkSeconds > 0);
+      const totalProductiveSeconds = users.reduce((s, u) => s + u.todayMetrics.productiveSeconds, 0);
+      const totalDesktimeSeconds = users.reduce((s, u) => s + u.todayMetrics.desktimeSeconds, 0);
+      const totalTimeAtWorkSeconds = users.reduce((s, u) => s + u.todayMetrics.timeAtWorkSeconds, 0);
+      const totalProjectsSeconds = users.reduce((s, u) => s + u.todayMetrics.projectsSeconds, 0);
+      const avgEffectivenessPct =
+        totalTimeAtWorkSeconds > 0
+          ? Math.min(100, Number(((totalProductiveSeconds / totalTimeAtWorkSeconds) * 100).toFixed(2)))
+          : 0;
+      const avgProductivityPct =
+        totalDesktimeSeconds > 0
+          ? Math.min(100, Number(((totalProductiveSeconds / totalDesktimeSeconds) * 100).toFixed(2)))
+          : 0;
 
       const summary = {
         total: users.length,
@@ -893,6 +951,15 @@ export class AdminController {
         appStoppedOrMissing: users.filter((u) => u.compliance.severity === 'danger').length,
         neverInstalled: users.filter((u) => u.compliance.code === 'NEVER_INSTALLED').length,
         offDuty: users.filter((u) => u.compliance.code === 'OFF_DUTY').length,
+        teamMetrics: {
+          activeEmployeesCount: activeTrackedUsers.length,
+          totalProductiveSeconds,
+          totalDesktimeSeconds,
+          totalTimeAtWorkSeconds,
+          totalProjectsSeconds,
+          avgEffectivenessPct,
+          avgProductivityPct,
+        },
       };
 
       res.status(200).json({ status: 'success', summary, users });

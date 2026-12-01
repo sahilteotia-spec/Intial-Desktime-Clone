@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -24,7 +24,15 @@ import {
   Pause,
   Play,
   Moon,
+  BarChart2,
+  X,
 } from 'lucide-react';
+import {
+  DesktimeSummaryGrid,
+  formatClockLabel,
+  formatShortDuration,
+  type DesktimeDailySummary,
+} from '../components/DesktimeSummaryGrid';
 
 interface Project {
   id: string;
@@ -57,6 +65,7 @@ interface ActiveUser {
   clockInLatitude?: number;
   clockInLongitude?: number;
   locationSource?: 'GPS_WIFI' | 'ISP_IP' | string;
+  todayMetrics?: DesktimeDailySummary;
 }
 
 interface SummaryStats {
@@ -66,6 +75,15 @@ interface SummaryStats {
   appStoppedOrMissing: number;
   neverInstalled: number;
   offDuty: number;
+  teamMetrics?: {
+    activeEmployeesCount: number;
+    totalProductiveSeconds: number;
+    totalDesktimeSeconds: number;
+    totalTimeAtWorkSeconds: number;
+    totalProjectsSeconds: number;
+    avgEffectivenessPct: number;
+    avgProductivityPct: number;
+  };
 }
 
 interface DashboardProps {
@@ -93,6 +111,15 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
     passiveSeconds,
     idleSeconds,
     totalSeconds,
+    arrivalTime,
+    leftTime,
+    productiveSeconds,
+    unproductiveSeconds,
+    neutralSeconds,
+    projectsSeconds,
+    timeAtWorkSeconds,
+    effectivenessPct,
+    productivityPct,
     switchProjectTask,
     clockIn,
     clockOut,
@@ -111,6 +138,17 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
   const [selectedTeamFilter, setSelectedTeamFilter] = useState('ALL');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [inspectedUserId, setInspectedUserId] = useState<string | null>(null);
+  const inspectorRef = useRef<HTMLDivElement>(null);
+
+  const selectInspectedEmployee = (empId: string | null) => {
+    setInspectedUserId(empId);
+    if (empId) {
+      setTimeout(() => {
+        inspectorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 50);
+    }
+  };
 
   // Reset to page 1 whenever filters change
   useEffect(() => {
@@ -291,6 +329,23 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
   const neverInstalledPct = Math.round((neverInstalledCount / totalRoster) * 100);
   const offDutyPct = Math.max(0, 100 - activePct - stoppedPct - neverInstalledPct);
 
+  const liveTodayMetricsOverride: Partial<DesktimeDailySummary> = {
+    arrivalTime,
+    leftTime,
+    productiveSeconds,
+    unproductiveSeconds,
+    neutralSeconds,
+    desktimeSeconds: workSeconds,
+    timeAtWorkSeconds: Math.max(timeAtWorkSeconds, totalSeconds),
+    projectsSeconds,
+    effectivenessPct,
+    productivityPct,
+  };
+
+  const inspectedEmployee = inspectedUserId
+    ? activeUsersList.find((u) => u.userId === inspectedUserId) || null
+    : null;
+
   return (
     <div className="space-y-8 p-1 sm:p-4">
       {/* Header section */}
@@ -347,7 +402,129 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
 
       {/* Admin KPI Overview vs Employee Personal Workday Cards */}
       {user?.role === 'ADMIN' && !personalView ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+        <div className="space-y-6">
+          {/* Admin Live Workday Timer + Team Productivity Strip */}
+          <div className="bg-white dark:bg-zinc-900 rounded-3xl p-5 shadow-xl border border-gray-100 dark:border-zinc-800 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-800 flex items-center justify-center text-desktime-green">
+                  <Clock className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 block">
+                    Your Live Timer
+                  </span>
+                  <span className="text-2xl font-mono font-extrabold text-gray-900 dark:text-white">
+                    {formatTime(totalSeconds)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="h-8 w-px bg-gray-100 dark:bg-zinc-800 hidden sm:block" />
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span
+                  className={`px-2.5 py-1 rounded-full font-bold flex items-center gap-1.5 ${
+                    !isDesktopApp && !isDesktopActive
+                      ? 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400'
+                      : isOnBreak
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                      : isClockedIn
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-400'
+                      : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-zinc-400'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      !isDesktopApp && !isDesktopActive
+                        ? 'bg-zinc-400'
+                        : isOnBreak
+                        ? 'bg-amber-500'
+                        : isClockedIn
+                        ? 'bg-emerald-500 animate-pulse'
+                        : 'bg-gray-400'
+                    }`}
+                  />
+                  {!isDesktopApp && !isDesktopActive
+                    ? 'Desktop Offline'
+                    : isOnBreak
+                    ? 'On 30m Break'
+                    : isClockedIn
+                    ? isIdle
+                      ? 'Idle'
+                      : 'Tracking Active'
+                    : 'Paused'}
+                </span>
+
+                {(isDesktopApp || isDesktopActive) && !isOnBreak && (
+                  <>
+                    {isClockedIn ? (
+                      <button
+                        type="button"
+                        onClick={() => clockOut()}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold cursor-pointer transition-all"
+                      >
+                        <Pause className="w-3.5 h-3.5 fill-current" /> Pause
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => clockIn()}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-desktime-green hover:bg-emerald-600 text-white font-bold cursor-pointer transition-all"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" /> Resume
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => startBreak()}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:text-indigo-300 font-bold cursor-pointer transition-all"
+                    >
+                      <Coffee className="w-3.5 h-3.5" /> 30m Break
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Quick Team Aggregate DeskTime Metrics */}
+            {summaryStats?.teamMetrics && (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+                <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
+                  <span className="text-[10px] font-bold uppercase text-gray-400 block">Team Productive</span>
+                  <span className="font-bold text-sm text-desktime-green">
+                    {formatShortDuration(summaryStats.teamMetrics.totalProductiveSeconds)}
+                  </span>
+                </div>
+                <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
+                  <span className="text-[10px] font-bold uppercase text-gray-400 block">Team Desktime</span>
+                  <span className="font-bold text-sm text-gray-900 dark:text-white">
+                    {formatShortDuration(summaryStats.teamMetrics.totalDesktimeSeconds)}
+                  </span>
+                </div>
+                <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
+                  <span className="text-[10px] font-bold uppercase text-gray-400 block">Team At Work</span>
+                  <span className="font-bold text-sm text-gray-900 dark:text-white">
+                    {formatShortDuration(summaryStats.teamMetrics.totalTimeAtWorkSeconds)}
+                  </span>
+                </div>
+                <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
+                  <span className="text-[10px] font-bold uppercase text-gray-400 block">Avg Effectiveness</span>
+                  <span className="font-bold text-sm text-desktime-green">
+                    {summaryStats.teamMetrics.avgEffectivenessPct.toFixed(1)}%
+                  </span>
+                </div>
+                <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
+                  <span className="text-[10px] font-bold uppercase text-gray-400 block">Avg Productivity</span>
+                  <span className="font-bold text-sm text-desktime-green">
+                    {summaryStats.teamMetrics.avgProductivityPct.toFixed(1)}%
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
           {/* Card 1: Active Working */}
           <div
             onClick={() => setFilterTab('ACTIVE')}
@@ -433,13 +610,44 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                 Shift completed / Normal
               </p>
             </div>
-            <div className="w-12 h-12 rounded-2xl bg-gray-50 dark:bg-zinc-800/60 border border-gray-200 dark:border-zinc-700 flex items-center justify-center text-gray-500 dark:text-zinc-400">
+              <div className="w-12 h-12 rounded-2xl bg-gray-50 dark:bg-zinc-800/60 border border-gray-200 dark:border-zinc-700 flex items-center justify-center text-gray-500 dark:text-zinc-400">
               <UserX className="w-6 h-6" />
             </div>
           </div>
+          </div>
+
+          {/* DeskTime Daily Metrics & Productivity Bar (Inspected Employee or Admin's Own DeskTime) */}
+          <div ref={inspectorRef} className="bg-gray-50/70 dark:bg-zinc-900/50 rounded-3xl p-5 border border-gray-200/70 dark:border-zinc-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-gray-500 dark:text-zinc-400">
+                {inspectedEmployee
+                  ? `Viewing live DeskTime breakdown for ${inspectedEmployee.firstName} ${inspectedEmployee.lastName}`
+                  : 'Viewing your own DeskTime daily summary — click any employee row below to inspect their metrics & Productivity bar'}
+              </span>
+              {inspectedEmployee && (
+                <button
+                  type="button"
+                  onClick={() => setInspectedUserId(null)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 text-xs font-bold text-gray-600 dark:text-zinc-300 hover:bg-gray-100 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" /> Back to My DeskTime
+                </button>
+              )}
+            </div>
+            <DesktimeSummaryGrid
+              title={
+                inspectedEmployee
+                  ? `${inspectedEmployee.firstName} ${inspectedEmployee.lastName}'s DeskTime`
+                  : 'My DeskTime'
+              }
+              userId={inspectedEmployee ? inspectedEmployee.userId : null}
+              liveTodayOverride={inspectedEmployee ? inspectedEmployee.todayMetrics : liveTodayMetricsOverride}
+            />
+          </div>
         </div>
       ) : (
-        /* Employee Workday Cards */
+        /* Employee Workday Cards + Complete My DeskTime Grid */
+        <div className="space-y-8">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Playback Control Card */}
         <div className="lg:col-span-1 bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800 flex flex-col justify-between">
@@ -725,6 +933,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
           </div>
         </div>
       </div>
+
+        {/* DeskTime 8-Card Summary & Productivity Bar for Employee */}
+        <DesktimeSummaryGrid title="My DeskTime" liveTodayOverride={liveTodayMetricsOverride} />
+      </div>
       )}
 
       {/* Admin Monitoring Panel */}
@@ -951,9 +1163,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                 <tr>
                   <th scope="col" className="px-5 py-3">Employee</th>
                   <th scope="col" className="px-5 py-3">Desktop App Health</th>
+                  <th scope="col" className="px-5 py-3">Arrival / Left</th>
+                  <th scope="col" className="px-5 py-3">Productive / Desktime</th>
+                  <th scope="col" className="px-5 py-3">Eff. / Prod.</th>
                   <th scope="col" className="px-5 py-3">Current Project / Task</th>
-                  <th scope="col" className="px-5 py-3">Clock-In Time</th>
                   <th scope="col" className="px-5 py-3">Last Contact</th>
+                  <th scope="col" className="px-5 py-3 text-right">Details</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
@@ -963,12 +1178,17 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                     comp?.code === 'APP_STOPPED' || comp?.code === 'APP_MISSING';
                   const isNeverInstalled = comp?.code === 'NEVER_INSTALLED';
                   const isActive = emp.status === 'TRACKING';
+                  const isSelected = inspectedUserId === emp.userId;
+                  const m = emp.todayMetrics;
 
                   return (
                     <tr
                       key={emp.userId}
-                      className={`transition-colors ${
-                        isTampered
+                      onClick={() => selectInspectedEmployee(isSelected ? null : emp.userId)}
+                      className={`transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-emerald-50/70 dark:bg-emerald-950/30 ring-1 ring-inset ring-emerald-500/40'
+                          : isTampered
                           ? 'bg-red-50/40 dark:bg-red-950/10 hover:bg-red-50 dark:hover:bg-red-950/20'
                           : 'hover:bg-gray-50 dark:hover:bg-zinc-800/30'
                       }`}
@@ -1054,6 +1274,42 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                         </div>
                       </td>
 
+                      {/* Arrival / Left */}
+                      <td className="px-5 py-3.5 text-xs">
+                        <div className="font-semibold text-gray-800 dark:text-zinc-200">
+                          {formatClockLabel(m?.arrivalTime || emp.clockInTime)}
+                        </div>
+                        <div
+                          className={`text-[11px] font-bold mt-0.5 ${
+                            m?.leftTime === 'ONLINE'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-gray-400 dark:text-zinc-500'
+                          }`}
+                        >
+                          {m?.leftTime === 'ONLINE' ? 'ONLINE' : formatClockLabel(m?.leftTime)}
+                        </div>
+                      </td>
+
+                      {/* Productive / Desktime */}
+                      <td className="px-5 py-3.5 text-xs">
+                        <div className="font-bold text-desktime-green">
+                          {formatShortDuration(m?.productiveSeconds)}
+                        </div>
+                        <div className="text-[11px] text-gray-500 dark:text-zinc-400 mt-0.5">
+                          Desk: {formatShortDuration(m?.desktimeSeconds)} · Work: {formatShortDuration(m?.timeAtWorkSeconds)}
+                        </div>
+                      </td>
+
+                      {/* Effectiveness / Productivity */}
+                      <td className="px-5 py-3.5 text-xs font-mono">
+                        <div className="font-bold text-gray-800 dark:text-zinc-200">
+                          {(m?.effectivenessPct ?? 0).toFixed(1)}%
+                        </div>
+                        <div className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-0.5">
+                          {(m?.productivityPct ?? 0).toFixed(1)}% prod
+                        </div>
+                      </td>
+
                       {/* Current Project / Task */}
                       <td className="px-5 py-3.5">
                         {emp.currentProject ? (
@@ -1069,20 +1325,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                           </div>
                         ) : (
                           <span className="text-gray-400 text-xs">-</span>
-                        )}
-                      </td>
-
-                      {/* Clock-In Time */}
-                      <td className="px-5 py-3.5 text-xs font-medium">
-                        {emp.clockInTime ? (
-                          <span className="text-gray-700 dark:text-zinc-300">
-                            {new Date(emp.clockInTime).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </span>
-                        ) : (
-                          <span className="text-gray-400">Not clocked in</span>
                         )}
                       </td>
 
@@ -1103,13 +1345,31 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                           </span>
                         </div>
                       </td>
+
+                      {/* Details Trigger */}
+                      <td className="px-5 py-3.5 text-right">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            selectInspectedEmployee(isSelected ? null : emp.userId);
+                          }}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                            isSelected
+                              ? 'bg-desktime-green text-white shadow-sm'
+                              : 'bg-gray-100 hover:bg-gray-200 text-gray-700 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-200'
+                          }`}
+                        >
+                          <BarChart2 className="w-3.5 h-3.5" /> {isSelected ? 'Viewing' : 'View'}
+                        </button>
+                      </td>
                     </tr>
                   );
                 })}
 
                 {paginatedUsers.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
+                    <td colSpan={8} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
                       <div className="max-w-sm mx-auto flex flex-col items-center">
                         <Users className="w-8 h-8 text-gray-300 dark:text-zinc-600 mb-2" />
                         <p className="font-semibold text-gray-700 dark:text-zinc-300 text-sm">
