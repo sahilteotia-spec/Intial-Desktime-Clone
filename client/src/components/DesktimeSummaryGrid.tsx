@@ -27,6 +27,8 @@ export interface DesktimeDailySummary {
   timeAtWorkSeconds: number;
   projectsSeconds: number;
   idleSeconds?: number;
+  coreSeconds?: number;
+  passiveSeconds?: number;
   effectivenessPct: number;
   productivityPct: number;
   productivityBar?: ProductivityBarSegment[];
@@ -68,7 +70,7 @@ function shiftDateString(dateStr: string, deltaDays: number): string {
 }
 
 export const DesktimeSummaryGrid: React.FC<DesktimeSummaryGridProps> = ({
-  title = 'My DeskTime',
+  title = 'Daily Overview',
   userId,
   liveTodayOverride,
 }) => {
@@ -137,6 +139,8 @@ export const DesktimeSummaryGrid: React.FC<DesktimeSummaryGridProps> = ({
       desktimeSeconds: liveTodayOverride.desktimeSeconds ?? base.desktimeSeconds,
       timeAtWorkSeconds: liveTodayOverride.timeAtWorkSeconds ?? base.timeAtWorkSeconds,
       projectsSeconds: liveTodayOverride.projectsSeconds ?? base.projectsSeconds,
+      coreSeconds: liveTodayOverride.coreSeconds ?? base.coreSeconds ?? 0,
+      passiveSeconds: liveTodayOverride.passiveSeconds ?? base.passiveSeconds ?? 0,
       effectivenessPct: liveTodayOverride.effectivenessPct ?? base.effectivenessPct,
       productivityPct: liveTodayOverride.productivityPct ?? base.productivityPct,
     };
@@ -198,11 +202,11 @@ export const DesktimeSummaryGrid: React.FC<DesktimeSummaryGridProps> = ({
     {
       label: 'Productive time',
       value: formatShortDuration(metrics.productiveSeconds),
-      help: 'Total time spent in applications classified as Productive.',
+      help: 'Total active time spent in applications classified as Productive.',
       valueClass: 'text-desktime-green dark:text-emerald-400',
     },
     {
-      label: 'Desktime time',
+      label: 'Active time',
       value: formatShortDuration(metrics.desktimeSeconds),
       help: 'Total active desktop tracking time (excluding idle & away gaps).',
       valueClass: 'text-desktime-green dark:text-emerald-400',
@@ -210,8 +214,20 @@ export const DesktimeSummaryGrid: React.FC<DesktimeSummaryGridProps> = ({
     {
       label: 'Time at work',
       value: formatShortDuration(metrics.timeAtWorkSeconds),
-      help: 'Total elapsed workday duration from arrival until left / current time.',
+      help: 'Total elapsed workday duration from arrival until left / current time (includes idle).',
       valueClass: 'text-desktime-green dark:text-emerald-400',
+    },
+    {
+      label: 'Core shift',
+      value: formatShortDuration(metrics.coreSeconds),
+      help: 'Active hours worked during standard company shift hours (Mon–Fri).',
+      valueClass: 'text-blue-600 dark:text-blue-400',
+    },
+    {
+      label: 'Passive / Overtime',
+      value: formatShortDuration(metrics.passiveSeconds),
+      help: 'Active hours tracked outside core shift hours (early, late night, or weekends).',
+      valueClass: (metrics.passiveSeconds || 0) > 0 ? 'text-purple-600 dark:text-purple-400' : 'text-gray-500 dark:text-zinc-400',
     },
     {
       label: 'Projects time',
@@ -228,7 +244,7 @@ export const DesktimeSummaryGrid: React.FC<DesktimeSummaryGridProps> = ({
     {
       label: 'Productivity',
       value: `${metrics.productivityPct.toFixed(2)}%`,
-      help: 'Productive time divided by active Desktime time.',
+      help: 'Productive time divided by Active time.',
       valueClass: 'text-desktime-green dark:text-emerald-400',
     },
   ];
@@ -289,8 +305,8 @@ export const DesktimeSummaryGrid: React.FC<DesktimeSummaryGridProps> = ({
         </div>
       </div>
 
-      {/* 8-Card KPI Grid */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      {/* 10-Card KPI Grid (5x2 on desktop) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
         {kpiCards.map((card) => (
           <div
             key={card.label}

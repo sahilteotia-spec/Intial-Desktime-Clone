@@ -334,11 +334,19 @@ export function calculateMetricsFromRecords(params: {
     });
   }
 
-  const topApps = includeTimeline
-    ? Array.from(appTotals.values())
-        .sort((a, b) => b.durationSec - a.durationSec)
-        .slice(0, 12)
-    : undefined;
+  let topApps: Array<{ appName: string; durationSec: number; category: 'PRODUCTIVE' | 'UNPRODUCTIVE' | 'NEUTRAL' }> | undefined;
+  if (includeTimeline) {
+    const rawList = Array.from(appTotals.values()).sort((a, b) => b.durationSec - a.durationSec);
+    const totalRawAppsSec = rawList.reduce((acc, item) => acc + item.durationSec, 0);
+    const scale = totalRawAppsSec > desktimeSeconds && desktimeSeconds > 0 ? desktimeSeconds / totalRawAppsSec : 1;
+    topApps = rawList
+      .slice(0, 12)
+      .map((item) => ({
+        ...item,
+        durationSec: Math.max(0, Math.round(item.durationSec * scale)),
+      }))
+      .filter((item) => item.durationSec > 0);
+  }
 
   const yyyy = dayStart.getFullYear();
   const mon = String(dayStart.getMonth() + 1).padStart(2, '0');

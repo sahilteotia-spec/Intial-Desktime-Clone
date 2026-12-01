@@ -338,6 +338,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
     desktimeSeconds: workSeconds,
     timeAtWorkSeconds: Math.max(timeAtWorkSeconds, totalSeconds),
     projectsSeconds,
+    coreSeconds,
+    passiveSeconds,
     effectivenessPct,
     productivityPct,
   };
@@ -497,7 +499,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                   </span>
                 </div>
                 <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
-                  <span className="text-[10px] font-bold uppercase text-gray-400 block">Team Desktime</span>
+                  <span className="text-[10px] font-bold uppercase text-gray-400 block">Team Active</span>
                   <span className="font-bold text-sm text-gray-900 dark:text-white">
                     {formatShortDuration(summaryStats.teamMetrics.totalDesktimeSeconds)}
                   </span>
@@ -621,8 +623,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-gray-500 dark:text-zinc-400">
                 {inspectedEmployee
-                  ? `Viewing live DeskTime breakdown for ${inspectedEmployee.firstName} ${inspectedEmployee.lastName}`
-                  : 'Viewing your own DeskTime daily summary — click any employee row below to inspect their metrics & Productivity bar'}
+                  ? `Viewing live metrics breakdown for ${inspectedEmployee.firstName} ${inspectedEmployee.lastName}`
+                  : 'Viewing your own daily summary — click any employee row below to inspect their metrics & Productivity bar'}
               </span>
               {inspectedEmployee && (
                 <button
@@ -630,15 +632,15 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                   onClick={() => setInspectedUserId(null)}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 text-xs font-bold text-gray-600 dark:text-zinc-300 hover:bg-gray-100 cursor-pointer"
                 >
-                  <X className="w-3.5 h-3.5" /> Back to My DeskTime
+                  <X className="w-3.5 h-3.5" /> Back to My Summary
                 </button>
               )}
             </div>
             <DesktimeSummaryGrid
               title={
                 inspectedEmployee
-                  ? `${inspectedEmployee.firstName} ${inspectedEmployee.lastName}'s DeskTime`
-                  : 'My DeskTime'
+                  ? `${inspectedEmployee.firstName} ${inspectedEmployee.lastName}'s Daily Overview`
+                  : 'My Daily Overview'
               }
               userId={inspectedEmployee ? inspectedEmployee.userId : null}
               liveTodayOverride={inspectedEmployee ? inspectedEmployee.todayMetrics : liveTodayMetricsOverride}
@@ -934,8 +936,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
         </div>
       </div>
 
-        {/* DeskTime 8-Card Summary & Productivity Bar for Employee */}
-        <DesktimeSummaryGrid title="My DeskTime" liveTodayOverride={liveTodayMetricsOverride} />
+        {/* 10-Card Daily Summary & Productivity Bar for Employee */}
+        <DesktimeSummaryGrid title="My Daily Overview" liveTodayOverride={liveTodayMetricsOverride} />
       </div>
       )}
 
@@ -1164,7 +1166,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                   <th scope="col" className="px-5 py-3">Employee</th>
                   <th scope="col" className="px-5 py-3">Desktop App Health</th>
                   <th scope="col" className="px-5 py-3">Arrival / Left</th>
-                  <th scope="col" className="px-5 py-3">Productive / Desktime</th>
+                  <th scope="col" className="px-5 py-3">Productive / Active</th>
                   <th scope="col" className="px-5 py-3">Eff. / Prod.</th>
                   <th scope="col" className="px-5 py-3">Current Project / Task</th>
                   <th scope="col" className="px-5 py-3">Last Contact</th>
@@ -1290,13 +1292,13 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                         </div>
                       </td>
 
-                      {/* Productive / Desktime */}
+                      {/* Productive / Active */}
                       <td className="px-5 py-3.5 text-xs">
                         <div className="font-bold text-desktime-green">
                           {formatShortDuration(m?.productiveSeconds)}
                         </div>
                         <div className="text-[11px] text-gray-500 dark:text-zinc-400 mt-0.5">
-                          Desk: {formatShortDuration(m?.desktimeSeconds)} · Work: {formatShortDuration(m?.timeAtWorkSeconds)}
+                          Active: {formatShortDuration(m?.desktimeSeconds)} · Work: {formatShortDuration(m?.timeAtWorkSeconds)}
                         </div>
                       </td>
 
