@@ -12,6 +12,43 @@
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
     <script>
+      // Auto-recover cleanly if a stale cached HTML points to a missing/old hashed bundle
+      (function () {
+        var RECOVERY_KEY = 'sr_chunk_recovery_ts';
+        function triggerSafeReload() {
+          try {
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+            var last = Number(sessionStorage.getItem(RECOVERY_KEY) || '0');
+            if (Date.now() - last < 15000) return;
+            sessionStorage.setItem(RECOVERY_KEY, String(Date.now()));
+          } catch (e) {}
+
+          if (window.electronAPI && window.electronAPI.reloadApp) {
+            window.electronAPI.reloadApp();
+          } else {
+            window.location.reload();
+          }
+        }
+
+        window.addEventListener('error', function (event) {
+          var target = event && event.target;
+          if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+            triggerSafeReload();
+          }
+        }, true);
+
+        window.addEventListener('vite:preloadError', triggerSafeReload);
+
+        window.addEventListener('DOMContentLoaded', function () {
+          setTimeout(function () {
+            var rootEl = document.getElementById('root');
+            if (rootEl && rootEl.children.length === 0) {
+              triggerSafeReload();
+            }
+          }, 5000);
+        });
+      })();
+
       // Automatically unregister any legacy service workers and clear cache storage
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.getRegistrations().then((registrations) => {

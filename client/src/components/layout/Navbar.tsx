@@ -105,8 +105,8 @@ export const Navbar: React.FC<NavbarProps> = ({ sidebarOpen, setSidebarOpen }) =
                   >
                     <span className="sr-only">Open user menu</span>
                     <div className="w-8 h-8 rounded-full bg-desktime-green text-white flex items-center justify-center font-bold text-sm uppercase">
-                      {user?.firstName[0]}
-                      {user?.lastName[0]}
+                      {user?.firstName?.[0] || 'U'}
+                      {user?.lastName?.[0] || ''}
                     </div>
                   </button>
                 </div>

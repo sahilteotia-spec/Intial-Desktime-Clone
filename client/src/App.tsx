@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { SocketProvider } from './context/SocketContext';
 import { TimerProvider } from './context/TimerContext';
 import { Layout } from './components/layout/Layout';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Login } from './pages/Login';
 import { Register } from './pages/Register';
 import { Dashboard } from './pages/Dashboard';
@@ -24,38 +25,40 @@ function RoleHomeRedirect() {
 
 function App() {
   return (
-    <AuthProvider>
-      <SocketProvider>
-        <TimerProvider>
-          <Router>
-            <Toaster position="top-right" toastOptions={{ duration: 3000 }} />
-            <Routes>
-              {/* Public Routes */}
-              <Route path="/login" element={<Login />} />
-              <Route path="/register" element={<Navigate to="/login" replace />} />
-              
-              {/* Protected Routes Wrapper */}
-              <Route element={<Layout />}>
-                <Route path="/" element={<RoleHomeRedirect />} />
-                <Route path="/dashboard" element={<Dashboard />} />
-                <Route path="/reports" element={<Reports />} />
-                <Route path="/my-dashboard" element={<Dashboard personalView={true} />} />
+    <ErrorBoundary>
+      <AuthProvider>
+        <SocketProvider>
+          <TimerProvider>
+            <Router>
+              <Toaster position="top-right" toastOptions={{ duration: 3000 }} />
+              <Routes>
+                {/* Public Routes */}
+                <Route path="/login" element={<Login />} />
+                <Route path="/register" element={<Navigate to="/login" replace />} />
                 
-                {/* Admin Only Routes */}
-                <Route path="/employees" element={<Employees />} />
-                <Route path="/teams" element={<Teams />} />
-                <Route path="/projects" element={<Projects />} />
-                <Route path="/audit-logs" element={<AuditLogs />} />
-                <Route path="/settings" element={<Settings />} />
-              </Route>
-              
-              {/* Fallback */}
-              <Route path="*" element={<RoleHomeRedirect />} />
-            </Routes>
-          </Router>
-        </TimerProvider>
-      </SocketProvider>
-    </AuthProvider>
+                {/* Protected Routes Wrapper */}
+                <Route element={<Layout />}>
+                  <Route path="/" element={<RoleHomeRedirect />} />
+                  <Route path="/dashboard" element={<Dashboard />} />
+                  <Route path="/reports" element={<Reports />} />
+                  <Route path="/my-dashboard" element={<Dashboard personalView={true} />} />
+                  
+                  {/* Admin Only Routes */}
+                  <Route path="/employees" element={<Employees />} />
+                  <Route path="/teams" element={<Teams />} />
+                  <Route path="/projects" element={<Projects />} />
+                  <Route path="/audit-logs" element={<AuditLogs />} />
+                  <Route path="/settings" element={<Settings />} />
+                </Route>
+                
+                {/* Fallback */}
+                <Route path="*" element={<RoleHomeRedirect />} />
+              </Routes>
+            </Router>
+          </TimerProvider>
+        </SocketProvider>
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }
 

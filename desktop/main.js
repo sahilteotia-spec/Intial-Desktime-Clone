@@ -1178,13 +1178,19 @@ function createWindow() {
     }
   });
 
-  // Clear HTTP cache, Service Workers, and Cache Storage on launch so updated bundles load immediately
-  try {
-    mainWindow.webContents.session.clearCache();
-    mainWindow.webContents.session.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] });
-  } catch (e) {}
+  // Clear HTTP cache, Service Workers, and Cache Storage BEFORE loading WEB_URL so stale HTML never loads deleted assets
+  const loadFreshApp = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.loadURL(WEB_URL);
+    }
+  };
 
-  mainWindow.loadURL(WEB_URL);
+  Promise.allSettled([
+    mainWindow.webContents.session.clearCache(),
+    mainWindow.webContents.session.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] }),
+  ])
+    .catch(() => {})
+    .finally(loadFreshApp);
 
   mainWindow.webContents.on('did-fail-load', () => {
     console.warn(`⚠️ [Steady Rabbit] Failed to load ${WEB_URL}, retrying in 2 seconds...`);
@@ -1195,6 +1201,18 @@ function createWindow() {
     }, 2000);
   });
 
+  mainWindow.webContents.on('render-process-gone', (event, details) => {
+    console.warn(`⚠️ [Steady Rabbit] Renderer process gone (${details?.reason}). Reloading window...`);
+    if (details?.reason !== 'clean-exit') {
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.reloadIgnoringCache();
+        }
+      }, 1000);
+    }
+  });
+
+  let blankRecoveryAttempts = 0;
   mainWindow.webContents.on('did-finish-load', () => {
     if (token && refreshToken) {
       mainWindow.webContents.executeJavaScript(`
@@ -1206,6 +1224,28 @@ function createWindow() {
         } catch (e) {}
       `).catch(() => {});
     }
+
+    // Self-heal blank white screen if #root failed to mount within 4s
+    setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed() || blankRecoveryAttempts >= 2) return;
+      mainWindow.webContents
+        .executeJavaScript(`Boolean(document.getElementById('root') && document.getElementById('root').children.length > 0)`)
+        .then((hasMounted) => {
+          if (!hasMounted && mainWindow && !mainWindow.isDestroyed()) {
+            blankRecoveryAttempts += 1;
+            console.warn(`⚠️ [Steady Rabbit] Blank root detected; clearing cache and reloading (attempt ${blankRecoveryAttempts})...`);
+            mainWindow.webContents.session
+              .clearCache()
+              .catch(() => {})
+              .finally(() => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                  mainWindow.webContents.reloadIgnoringCache();
+                }
+              });
+          }
+        })
+        .catch(() => {});
+    }, 4000);
   });
 
   // Minimize to tray on close

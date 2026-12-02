@@ -114,8 +114,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, setIsOpen }) => {
           <div className="flex items-center p-3 rounded-lg bg-gray-50 dark:bg-zinc-900/50">
             <div className="flex-shrink-0">
               <div className="w-8 h-8 rounded-full bg-desktime-green text-white flex items-center justify-center font-bold text-sm uppercase">
-                {user?.firstName[0]}
-                {user?.lastName[0]}
+                {user?.firstName?.[0] || 'U'}
+                {user?.lastName?.[0] || ''}
               </div>
             </div>
             <div className="flex-1 min-w-0 ms-3">
@@ -123,7 +123,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, setIsOpen }) => {
                 {user?.firstName} {user?.lastName}
               </p>
               <p className="text-xs truncate text-gray-500 dark:text-zinc-500 capitalize">
-                {user?.role.toLowerCase()}
+                {user?.role?.toLowerCase() || ''}
               </p>
             </div>
           </div>
