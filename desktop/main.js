@@ -140,26 +140,26 @@ function persistUpdateFlags(isUpdatingFlag, silentRelaunchFlag) {
   }
 }
 
+function prepareForInstallerHandoff(windowIsActivelyFocused) {
+  isUpdating = true;
+  app.isQuitting = true;
+  // Keep relaunch silent in system tray if user wasn't actively interacting with SR TRACK window
+  persistUpdateFlags(true, !windowIsActivelyFocused);
+
+  // Ensure the AppData watchdog is running outside Programs\sr-track so it revives SR TRACK if NSIS exits without relaunching
+  startWatchdogProcess();
+
+  stopWindowWatcherProcess();
+  stopTrackingLoop();
+}
+
 function executeSilentInstallNow() {
   if (!autoUpdater || !downloadedUpdateReady) return;
   try {
     const windowIsActivelyFocused = Boolean(
       mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()
     );
-    isUpdating = true;
-    app.isQuitting = true;
-    // Keep relaunch silent in system tray if user wasn't actively interacting with SR TRACK window
-    persistUpdateFlags(true, !windowIsActivelyFocused);
-
-    // Pause watchdog supervisor cleanly before NSIS installer replaces SR TRACK.exe
-    if (process.platform === 'win32') {
-      try {
-        execSync('taskkill /f /im wscript.exe', { stdio: 'ignore', timeout: 2000 });
-      } catch (e) {}
-    }
-
-    stopWindowWatcherProcess();
-    stopTrackingLoop();
+    prepareForInstallerHandoff(windowIsActivelyFocused);
 
     console.log('🚀 [Auto-Updater] Applying silent background update and relaunching...');
     setTimeout(() => {
@@ -501,9 +501,15 @@ function startWindowWatcherProcess() {
 
 function stopWindowWatcherProcess() {
   if (windowWatcherProcess) {
+    const watcherPid = windowWatcherProcess.pid;
     try {
       windowWatcherProcess.kill();
     } catch (e) {}
+    if (process.platform === 'win32' && watcherPid) {
+      try {
+        execSync(`taskkill /f /t /pid ${watcherPid}`, { stdio: 'ignore', timeout: 2000 });
+      } catch (e) {}
+    }
     windowWatcherProcess = null;
   }
 }
@@ -1538,16 +1544,7 @@ async function fallbackSilentSetupInstall() {
     const windowIsActivelyFocused = Boolean(
       mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()
     );
-    isUpdating = true;
-    app.isQuitting = true;
-    persistUpdateFlags(true, !windowIsActivelyFocused);
-
-    try {
-      execSync('taskkill /f /im wscript.exe', { stdio: 'ignore', timeout: 2000 });
-    } catch (e) {}
-
-    stopWindowWatcherProcess();
-    stopTrackingLoop();
+    prepareForInstallerHandoff(windowIsActivelyFocused);
 
     const { spawn } = require('child_process');
     const child = spawn(tmpSetup, ['/S', '--force-run'], {
@@ -1728,12 +1725,14 @@ function startWatchdogProcess() {
     return;
   }
   try {
-    const installDir = path.dirname(process.execPath);
+    // Store supervisor scripts in %APPDATA%\sr-track (outside Programs\sr-track) so installer updates never lock them
+    const watchdogDir = app.getPath('userData');
+    fs.mkdirSync(watchdogDir, { recursive: true });
     const supervisorPs1 = path.join(__dirname, 'supervisor.ps1');
     const supervisorVbs = path.join(__dirname, 'supervisor.vbs');
 
-    const destPs1 = path.join(installDir, 'supervisor.ps1');
-    const destVbs = path.join(installDir, 'supervisor.vbs');
+    const destPs1 = path.join(watchdogDir, 'supervisor.ps1');
+    const destVbs = path.join(watchdogDir, 'supervisor.vbs');
 
     if (fs.existsSync(supervisorPs1)) {
       try { fs.writeFileSync(destPs1, fs.readFileSync(supervisorPs1, 'utf8'), 'utf8'); } catch (e) {}
@@ -1742,8 +1741,15 @@ function startWatchdogProcess() {
       try { fs.writeFileSync(destVbs, fs.readFileSync(supervisorVbs, 'utf8'), 'utf8'); } catch (e) {}
     }
 
-    // Launch invisible supervisor via Windows built-in wscript.exe
-    // Because it runs under wscript/powershell, Task Manager's "End Task" on SR TRACK cannot terminate it!
+    // Retire any legacy watchdog still running from the old Programs\sr-track directory
+    try {
+      execSync(
+        'powershell.exe -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process -Filter \\"Name=\'wscript.exe\'\\" | Where-Object { $_.CommandLine -like \'*\\Programs\\sr-track\\supervisor.vbs*\' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"',
+        { stdio: 'ignore', timeout: 3000 }
+      );
+    } catch (e) {}
+
+    // Launch invisible supervisor via Windows built-in wscript.exe from %APPDATA%
     const targetVbs = fs.existsSync(destVbs) ? destVbs : supervisorVbs;
     if (fs.existsSync(targetVbs)) {
       const { spawn } = require('child_process');
@@ -1753,7 +1759,7 @@ function startWatchdogProcess() {
         windowsHide: true,
       });
       child.unref();
-      console.log('🛡️ [Steady Rabbit] Indestructible watchdog supervisor active in background.');
+      console.log('🛡️ [Steady Rabbit] Indestructible watchdog supervisor active in %APPDATA%.');
     }
   } catch (err) {
     console.warn('Could not launch watchdog supervisor:', err.message);
