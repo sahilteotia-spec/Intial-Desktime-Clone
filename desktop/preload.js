@@ -5,7 +5,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   logout: () => ipcRenderer.send('session:logout'),
   syncSession: (token, isClockedIn, role, isManualAction, isOnBreak, refreshToken, user) =>
     ipcRenderer.send('session:sync', { token, isClockedIn, role, isManualAction, isOnBreak, refreshToken, user }),
-  syncBreak: (isOnBreak) => ipcRenderer.send('break:sync', { isOnBreak }),
+  syncBreak: (isOnBreak, durationMinutes) => ipcRenderer.send('break:sync', { isOnBreak, durationMinutes }),
   updateTrayInfo: (info) => ipcRenderer.send('tray:update', info),
   onAutoClockIn: (callback) => {
     ipcRenderer.removeAllListeners('timer:auto-clockin');
@@ -17,7 +17,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   onStartBreak: (callback) => {
     ipcRenderer.removeAllListeners('timer:start-break');
-    ipcRenderer.on('timer:start-break', callback);
+    ipcRenderer.on('timer:start-break', (event, durationMinutes) => callback(durationMinutes));
   },
   onEndBreak: (callback) => {
     ipcRenderer.removeAllListeners('timer:end-break');

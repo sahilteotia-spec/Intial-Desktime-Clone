@@ -51,6 +51,7 @@ let savedUser = null;
 let isClockedIn = false;
 let userManuallyPaused = false;
 let isOnBreak = false;
+let breakDurationMinutes = 30;
 let trackingInterval = null;
 let offlineLogQueue = [];
 
@@ -331,21 +332,28 @@ function loadStoredSession() {
   }
 }
 
-function saveStoredSession(newToken, newRole = 'EMPLOYEE', newRefreshToken = null, newUser = null, isUpdatingStatus = false) {
+function saveStoredSession(newToken, newRole = 'EMPLOYEE', newRefreshToken = null, newUser = null, isUpdatingStatus = isUpdating) {
   try {
     const todayDate = new Date().toDateString();
     if (newRefreshToken) refreshToken = newRefreshToken;
     if (newUser) savedUser = newUser;
+    let existing = {};
+    if (fs.existsSync(configPath)) {
+      try {
+        existing = JSON.parse(fs.readFileSync(configPath, 'utf8')) || {};
+      } catch (e) {}
+    }
     fs.writeFileSync(
       configPath,
       JSON.stringify({
+        ...existing,
         token: newToken,
         refreshToken: refreshToken,
         role: newRole,
         user: savedUser,
         userManuallyPausedDate: userManuallyPaused ? todayDate : null,
         isOnBreak,
-        isUpdating: isUpdatingStatus,
+        isUpdating: Boolean(isUpdating || isUpdatingStatus),
         savedAt: new Date().toISOString(),
       }),
       'utf8'
@@ -1309,9 +1317,27 @@ function updateTrayStatus() {
   }
   menuItems.push({ type: 'separator' });
 
+  const triggerTrayBreak = (durationMinutes) => {
+    console.log(`☕ [Tray] User clicked Take Break (${durationMinutes}m) from system tray.`);
+    isOnBreak = true;
+    breakDurationMinutes = durationMinutes;
+    if (token) saveStoredSession(token, userRole);
+    updateTrayStatus();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('timer:start-break', durationMinutes);
+    }
+  };
+
+  const trayBreakOptions = [
+    { minutes: 30, label: '☕ Take Short Break (30m)' },
+    { minutes: 45, label: '☕ Take Break (45m)' },
+    { minutes: 60, label: '☕ Take Break (1h)' },
+  ];
+
   if (isOnBreak) {
+    const activeBreakTag = breakDurationMinutes === 60 ? '1h' : `${breakDurationMinutes}m`;
     menuItems.push({
-      label: '☕ Private Break Active (30m)',
+      label: `☕ Private Break Active (${activeBreakTag})`,
       enabled: false,
     });
     menuItems.push({
@@ -1327,20 +1353,7 @@ function updateTrayStatus() {
       },
     });
   } else {
-    if (isClockedIn) {
-      menuItems.push({
-        label: '⏸️ Stop / Pause Tracking',
-        click: async () => {
-          console.log('⏸️ [Tray] User clicked Pause / Stop Tracking from system tray.');
-          setUserManuallyPaused(true);
-          await triggerAutoClockOut('User clicked Pause from System Tray');
-          updateTrayStatus();
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('timer:auto-clockout');
-          }
-        },
-      });
-    } else {
+    if (!isClockedIn) {
       menuItems.push({
         label: '▶️ Resume / Start Tracking',
         click: async () => {
@@ -1355,18 +1368,12 @@ function updateTrayStatus() {
       });
     }
 
-    menuItems.push({
-      label: '☕ Take Short Break (30m)',
-      click: () => {
-        console.log('☕ [Tray] User clicked Take Short Break from system tray.');
-        isOnBreak = true;
-        if (token) saveStoredSession(token, userRole);
-        updateTrayStatus();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('timer:start-break');
-        }
-      },
-    });
+    for (const opt of trayBreakOptions) {
+      menuItems.push({
+        label: opt.label,
+        click: () => triggerTrayBreak(opt.minutes),
+      });
+    }
   }
 
   menuItems.push({ type: 'separator' });
@@ -1654,10 +1661,13 @@ ipcMain.on('session:sync', async (event, data) => {
   }
 });
 
-// Dedicated IPC Action to sync 30m Break state
+// Dedicated IPC Action to sync Break state
 ipcMain.on('break:sync', (event, data) => {
   isOnBreak = !!data?.isOnBreak;
-  console.log(`☕ [Steady Rabbit] Break state synced: isOnBreak = ${isOnBreak}`);
+  if (typeof data?.durationMinutes === 'number' && data.durationMinutes > 0) {
+    breakDurationMinutes = data.durationMinutes;
+  }
+  console.log(`☕ [Steady Rabbit] Break state synced: isOnBreak = ${isOnBreak} (${breakDurationMinutes}m)`);
   if (token) {
     saveStoredSession(token, userRole);
   }
@@ -1666,6 +1676,7 @@ ipcMain.on('break:sync', (event, data) => {
   } else if (isClockedIn && token) {
     startTrackingLoop();
   }
+  updateTrayStatus();
 });
 
 // Silent Background Watchdog Supervisor (Windows)

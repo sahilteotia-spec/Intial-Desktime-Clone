@@ -461,11 +461,14 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         });
       }
 
-      // Listen for tray click actions: Take Short Break & End Break Early
+      // Listen for tray click actions: Take Break (30m/45m/1h) & End Break Early
       if (electronAPI.onStartBreak) {
-        electronAPI.onStartBreak(() => {
-          console.log('☕ [TimerContext] Start break triggered from system tray.');
-          startBreak();
+        electronAPI.onStartBreak((durationMinutes?: unknown) => {
+          const validDuration = typeof durationMinutes === 'number' && [30, 45, 60].includes(durationMinutes)
+            ? durationMinutes
+            : 30;
+          console.log(`☕ [TimerContext] Start ${validDuration}m break triggered from system tray.`);
+          startBreak(validDuration);
         });
       }
       if (electronAPI.onEndBreak) {
@@ -811,7 +814,7 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     if (typeof window !== 'undefined' && (window as any).electronAPI) {
       const electronAPI = (window as any).electronAPI;
       const storedRefreshToken = localStorage.getItem('desktime_refresh_token') || undefined;
-      electronAPI.syncBreak?.(true);
+      electronAPI.syncBreak?.(true, mins);
       electronAPI.syncSession?.(accessToken, false, user?.role || 'EMPLOYEE', true, true, storedRefreshToken);
     }
 
