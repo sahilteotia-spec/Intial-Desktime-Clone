@@ -7,6 +7,38 @@ import prisma from '../config/db';
 // Keep track of socket-to-user mappings in memory for quick lookups on disconnect
 const socketToUserMap = new Map<string, string>();
 let ioInstance: Server | null = null;
+let lastAdminsBroadcastAt = 0;
+let pendingAdminsBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
+const ADMIN_BROADCAST_THROTTLE_MS = 3000;
+
+async function broadcastActiveUsersToAdmins(io: Server) {
+  const now = Date.now();
+  const elapsed = now - lastAdminsBroadcastAt;
+
+  if (elapsed < ADMIN_BROADCAST_THROTTLE_MS) {
+    if (!pendingAdminsBroadcastTimer) {
+      pendingAdminsBroadcastTimer = setTimeout(async () => {
+        pendingAdminsBroadcastTimer = null;
+        try {
+          lastAdminsBroadcastAt = Date.now();
+          const activeUsers = await TimeService.getOnlineUsers();
+          io.to('admins').emit('active_users_update', activeUsers);
+        } catch (err) {
+          console.warn('Throttled admin broadcast error:', err);
+        }
+      }, ADMIN_BROADCAST_THROTTLE_MS - elapsed);
+    }
+    return;
+  }
+
+  if (pendingAdminsBroadcastTimer) {
+    clearTimeout(pendingAdminsBroadcastTimer);
+    pendingAdminsBroadcastTimer = null;
+  }
+  lastAdminsBroadcastAt = now;
+  const activeUsers = await TimeService.getOnlineUsers();
+  io.to('admins').emit('active_users_update', activeUsers);
+}
 
 export const getIO = (): Server | null => ioInstance;
 
@@ -48,9 +80,8 @@ export const initSocketHandler = (io: Server) => {
         status: data.status,
       });
 
-      // Broadcast new active user lists to admins
-      const activeUsers = await TimeService.getOnlineUsers();
-      io.to('admins').emit('active_users_update', activeUsers);
+      // Broadcast new active user lists to admins (throttled to avoid query storms)
+      await broadcastActiveUsersToAdmins(io);
 
       // Persist desktop ping to PostgreSQL
       prisma.user.update({
@@ -64,9 +95,8 @@ export const initSocketHandler = (io: Server) => {
     });
 
     // Handle user manual updates (such as clock-in/out triggers)
-    socket.on('status_change', async (userId: string) => {
-      const activeUsers = await TimeService.getOnlineUsers();
-      io.to('admins').emit('active_users_update', activeUsers);
+    socket.on('status_change', async () => {
+      await broadcastActiveUsersToAdmins(io);
     });
 
     socket.on('disconnect', async () => {
@@ -102,9 +132,8 @@ export const initSocketHandler = (io: Server) => {
             await redis.set(key, JSON.stringify(state), 'EX', 30);
           }
 
-          // Push updated state to admins
-          const activeUsers = await TimeService.getOnlineUsers();
-          io.to('admins').emit('active_users_update', activeUsers);
+          // Push updated state to admins (throttled)
+          await broadcastActiveUsersToAdmins(io);
         }
       }
     });

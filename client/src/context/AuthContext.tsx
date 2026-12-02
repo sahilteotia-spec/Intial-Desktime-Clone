@@ -34,7 +34,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   // Custom fetch wrapper that automatically appends the Bearer token
   const fetchWithAuth = async (input: RequestInfo, init?: RequestInit): Promise<Response> => {
-    let currentToken = accessToken;
+    let currentToken = accessToken || (() => {
+      try {
+        return localStorage.getItem('desktime_auth_token');
+      } catch {
+        return null;
+      }
+    })();
 
     // Check if token is about to expire, or we can just append it
     const headers = new Headers(init?.headers || {});
@@ -50,8 +56,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     let response = await fetch(input, mergedInit);
 
-    // If token expired (401), try refreshing it once
-    if (response.status === 401 && currentToken) {
+    // If token expired or missing (401), try refreshing it once
+    if (response.status === 401) {
       console.log('Access token expired. Attempting silent refresh...');
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         console.warn('Network offline during 401. Retaining session.');

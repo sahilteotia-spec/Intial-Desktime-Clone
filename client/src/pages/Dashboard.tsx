@@ -87,7 +87,7 @@ interface DashboardProps {
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonalView }) => {
-  const { user, fetchWithAuth } = useAuth();
+  const { user, accessToken, fetchWithAuth } = useAuth();
   const { socket } = useSocket();
   const location = useLocation();
   const personalView = propPersonalView ?? location.pathname.includes('/my-dashboard');
@@ -135,6 +135,11 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
   const [selectedTaskId, setSelectedTaskId] = useState('');
   const [activeUsersList, setActiveUsersList] = useState<ActiveUser[]>([]);
   const [summaryStats, setSummaryStats] = useState<SummaryStats | null>(null);
+  const [isRosterLoading, setIsRosterLoading] = useState<boolean>(true);
+  const [rosterLoadError, setRosterLoadError] = useState<boolean>(false);
+  const inFlightRosterRef = useRef<boolean>(false);
+  const lastRosterFetchAtRef = useRef<number>(0);
+  const pendingRosterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [filterTab, setFilterTab] = useState<'ALL' | 'ACTIVE' | 'TAMPER' | 'NEVER_INSTALLED' | 'OFF_DUTY'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTeamFilter, setSelectedTeamFilter] = useState('ALL');
@@ -167,8 +172,40 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
     }
   }, [currentProject, currentTask]);
 
-  // Fetch complete desktop health & live employee roster
-  const fetchOnlineUsers = async () => {
+  // Fetch complete desktop health & live employee roster (throttled & deduplicated)
+  const ROSTER_THROTTLE_MS = 5000;
+  const summaryStatsRef = useRef<SummaryStats | null>(null);
+  summaryStatsRef.current = summaryStats;
+
+  const fetchOnlineUsers = async (force = false) => {
+    const now = Date.now();
+    const elapsed = now - lastRosterFetchAtRef.current;
+
+    if (!force && elapsed < ROSTER_THROTTLE_MS) {
+      if (!pendingRosterTimerRef.current) {
+        pendingRosterTimerRef.current = setTimeout(() => {
+          pendingRosterTimerRef.current = null;
+          fetchOnlineUsers(true);
+        }, ROSTER_THROTTLE_MS - elapsed);
+      }
+      return;
+    }
+
+    if (inFlightRosterRef.current) {
+      return;
+    }
+
+    if (pendingRosterTimerRef.current) {
+      clearTimeout(pendingRosterTimerRef.current);
+      pendingRosterTimerRef.current = null;
+    }
+
+    inFlightRosterRef.current = true;
+    lastRosterFetchAtRef.current = Date.now();
+    if (!summaryStatsRef.current) {
+      setIsRosterLoading(true);
+    }
+
     try {
       const res = await fetchWithAuth('/api/admin/online-users');
       if (res.ok) {
@@ -177,31 +214,46 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
         if (data.summary) {
           setSummaryStats(data.summary);
         }
+        setRosterLoadError(false);
+      } else if (!summaryStatsRef.current) {
+        setRosterLoadError(true);
       }
     } catch (e) {
       console.error('Error fetching online users', e);
+      if (!summaryStatsRef.current) {
+        setRosterLoadError(true);
+      }
+    } finally {
+      inFlightRosterRef.current = false;
+      setIsRosterLoading(false);
     }
   };
 
   useEffect(() => {
     if (user?.role === 'ADMIN' && !personalView) {
-      fetchOnlineUsers();
+      fetchOnlineUsers(true);
     }
-  }, [user?.role, personalView]);
+  }, [user?.role, personalView, accessToken]);
 
   // Socket setup for admin live updates
   useEffect(() => {
     if (!socket || user?.role !== 'ADMIN' || personalView) return;
 
-    socket.on('active_users_update', () => {
-      fetchOnlineUsers();
-    });
+    const handleActiveUsersUpdate = () => {
+      fetchOnlineUsers(false);
+    };
 
-    // Request initial list
+    socket.on('active_users_update', handleActiveUsersUpdate);
+
+    // Request initial room subscription
     socket.emit('join_admin_room');
 
     return () => {
-      socket.off('active_users_update');
+      socket.off('active_users_update', handleActiveUsersUpdate);
+      if (pendingRosterTimerRef.current) {
+        clearTimeout(pendingRosterTimerRef.current);
+        pendingRosterTimerRef.current = null;
+      }
     };
   }, [socket, user, personalView]);
 
@@ -320,16 +372,18 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
   const paginatedUsers = filteredUsers.slice(startIndex, startIndex + pageSize);
 
   // Health macro bar metrics
-  const totalRoster = summaryStats?.total || activeUsersList.length || 1;
+  const hasLoadedRoster = summaryStats !== null;
+  const totalRoster = summaryStats?.total ?? activeUsersList.length;
+  const safeDenominator = totalRoster || 1;
   const activeCount = (summaryStats?.workingNow ?? 0) + (summaryStats?.idle ?? 0);
   const stoppedCount = summaryStats?.appStoppedOrMissing ?? 0;
   const neverInstalledCount = summaryStats?.neverInstalled ?? 0;
   const offDutyCount = summaryStats?.offDuty ?? 0;
 
-  const activePct = Math.round((activeCount / totalRoster) * 100);
-  const stoppedPct = Math.round((stoppedCount / totalRoster) * 100);
-  const neverInstalledPct = Math.round((neverInstalledCount / totalRoster) * 100);
-  const offDutyPct = Math.max(0, 100 - activePct - stoppedPct - neverInstalledPct);
+  const activePct = hasLoadedRoster ? Math.round((activeCount / safeDenominator) * 100) : 0;
+  const stoppedPct = hasLoadedRoster ? Math.round((stoppedCount / safeDenominator) * 100) : 0;
+  const neverInstalledPct = hasLoadedRoster ? Math.round((neverInstalledCount / safeDenominator) * 100) : 0;
+  const offDutyPct = hasLoadedRoster ? Math.max(0, 100 - activePct - stoppedPct - neverInstalledPct) : 0;
 
   const liveTodayMetricsOverride: Partial<DesktimeDailySummary> = {
     arrivalTime,
@@ -418,7 +472,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
             <div>
               <p className="text-xs font-bold uppercase tracking-wider text-gray-400">Working Now</p>
               <h3 className="text-3xl font-extrabold text-gray-900 dark:text-white mt-2">
-                {summaryStats?.workingNow ?? activeUsersList.filter((u) => u.compliance?.code === 'ONLINE').length}
+                {!hasLoadedRoster && isRosterLoading ? '—' : (summaryStats?.workingNow ?? activeUsersList.filter((u) => u.compliance?.code === 'ONLINE').length)}
               </h3>
               <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-1 flex items-center gap-1 font-semibold">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
@@ -438,7 +492,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
             <div>
               <p className="text-xs font-bold uppercase tracking-wider text-gray-400">On Break / Idle</p>
               <h3 className="text-3xl font-extrabold text-gray-900 dark:text-white mt-2">
-                {summaryStats?.idle ?? activeUsersList.filter((u) => u.compliance?.code === 'IDLE').length}
+                {!hasLoadedRoster && isRosterLoading ? '—' : (summaryStats?.idle ?? activeUsersList.filter((u) => u.compliance?.code === 'IDLE').length)}
               </h3>
               <p className="text-xs text-amber-600 dark:text-amber-400 mt-1 flex items-center gap-1 font-semibold">
                 <Coffee className="w-3.5 h-3.5" />
@@ -464,7 +518,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                 App Stopped / Missing
               </p>
               <h3 className="text-3xl font-extrabold text-rose-600 dark:text-rose-400 mt-2">
-                {summaryStats?.appStoppedOrMissing ?? activeUsersList.filter((u) => u.compliance?.severity === 'danger').length}
+                {!hasLoadedRoster && isRosterLoading ? '—' : (summaryStats?.appStoppedOrMissing ?? activeUsersList.filter((u) => u.compliance?.severity === 'danger').length)}
               </h3>
               <p className="text-xs text-rose-600 dark:text-rose-400 mt-1 flex items-center gap-1 font-semibold">
                 <AlertTriangle className="w-3.5 h-3.5" />
@@ -486,7 +540,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
             <div>
               <p className="text-xs font-bold uppercase tracking-wider text-gray-400">Off-duty / Normal</p>
               <h3 className="text-3xl font-extrabold text-gray-900 dark:text-white mt-2">
-                {summaryStats?.offDuty ?? activeUsersList.filter((u) => u.compliance?.code === 'OFF_DUTY').length}
+                {!hasLoadedRoster && isRosterLoading ? '—' : (summaryStats?.offDuty ?? activeUsersList.filter((u) => u.compliance?.code === 'OFF_DUTY').length)}
               </h3>
               <p className="text-xs text-gray-500 dark:text-zinc-400 mt-1 flex items-center gap-1">
                 <Clock className="w-3.5 h-3.5" />
@@ -726,7 +780,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
               </div>
               <div className="flex items-center gap-2">
                 <span className="px-3 py-1 rounded-full text-xs font-bold bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-zinc-300">
-                  {totalRoster} Monitored Employees
+                  {!hasLoadedRoster && isRosterLoading ? 'Loading roster...' : `${totalRoster} Monitored Employees`}
                 </span>
               </div>
             </div>
@@ -1118,23 +1172,49 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                     <td colSpan={6} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
                       <div className="max-w-sm mx-auto flex flex-col items-center">
                         <Users className="w-8 h-8 text-gray-300 dark:text-zinc-600 mb-2" />
-                        <p className="font-semibold text-gray-700 dark:text-zinc-300 text-sm">
-                          No employees match your filter criteria
-                        </p>
-                        <p className="text-xs text-gray-400 mt-1">
-                          Try adjusting search terms, team filter, or status tab.
-                        </p>
-                        {(searchQuery || selectedTeamFilter !== 'ALL' || filterTab !== 'ALL') && (
-                          <button
-                            onClick={() => {
-                              setSearchQuery('');
-                              setSelectedTeamFilter('ALL');
-                              setFilterTab('ALL');
-                            }}
-                            className="mt-3 px-3 py-1.5 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-xs font-bold text-gray-700 dark:text-zinc-200 transition-all cursor-pointer"
-                          >
-                            Reset all filters
-                          </button>
+                        {!hasLoadedRoster && isRosterLoading ? (
+                          <>
+                            <p className="font-semibold text-gray-700 dark:text-zinc-300 text-sm">
+                              Loading live employee roster...
+                            </p>
+                            <p className="text-xs text-gray-400 mt-1">
+                              Fetching desktop health and attendance telemetry.
+                            </p>
+                          </>
+                        ) : rosterLoadError && !hasLoadedRoster ? (
+                          <>
+                            <p className="font-semibold text-gray-700 dark:text-zinc-300 text-sm">
+                              Unable to load employee roster right now
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => fetchOnlineUsers(true)}
+                              className="mt-3 px-3 py-1.5 rounded-xl bg-desktime-green hover:bg-emerald-600 text-white text-xs font-bold transition-all cursor-pointer"
+                            >
+                              Retry Now
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <p className="font-semibold text-gray-700 dark:text-zinc-300 text-sm">
+                              No employees match your filter criteria
+                            </p>
+                            <p className="text-xs text-gray-400 mt-1">
+                              Try adjusting search terms, team filter, or status tab.
+                            </p>
+                            {(searchQuery || selectedTeamFilter !== 'ALL' || filterTab !== 'ALL') && (
+                              <button
+                                onClick={() => {
+                                  setSearchQuery('');
+                                  setSelectedTeamFilter('ALL');
+                                  setFilterTab('ALL');
+                                }}
+                                className="mt-3 px-3 py-1.5 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-xs font-bold text-gray-700 dark:text-zinc-200 transition-all cursor-pointer"
+                              >
+                                Reset all filters
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     </td>

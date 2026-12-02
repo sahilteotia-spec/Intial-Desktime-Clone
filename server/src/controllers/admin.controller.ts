@@ -811,11 +811,42 @@ export class AdminController {
     }
   }
 
+  // Coalesced short-lived cache for getOnlineUsers so rapid socket-driven refreshes never overload Postgres
+  private static onlineUsersCache: { data: any; expiresAt: number } | null = null;
+  private static onlineUsersInFlight: Promise<any> | null = null;
+
   // --- Real-time Online Users Widget ---
   static async getOnlineUsers(req: Request, res: Response, next: NextFunction) {
     try {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
+      const now = Date.now();
+      if (AdminController.onlineUsersCache && now < AdminController.onlineUsersCache.expiresAt) {
+        return res.status(200).json(AdminController.onlineUsersCache.data);
+      }
+
+      if (!AdminController.onlineUsersInFlight) {
+        AdminController.onlineUsersInFlight = AdminController.computeOnlineUsersPayload()
+          .then((payload) => {
+            AdminController.onlineUsersCache = {
+              data: payload,
+              expiresAt: Date.now() + 2000,
+            };
+            return payload;
+          })
+          .finally(() => {
+            AdminController.onlineUsersInFlight = null;
+          });
+      }
+
+      const payload = await AdminController.onlineUsersInFlight;
+      return res.status(200).json(payload);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  private static async computeOnlineUsersPayload() {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
 
       const [settings, employees, todayAttendances, todayEntries, todayLogs, allRules] = await Promise.all([
         prisma.settings.findUnique({ where: { id: 'global' } }),
@@ -962,10 +993,7 @@ export class AdminController {
         },
       };
 
-      res.status(200).json({ status: 'success', summary, users });
-    } catch (err) {
-      next(err);
-    }
+      return { status: 'success', summary, users };
   }
 
   // --- Audit Logs ---
