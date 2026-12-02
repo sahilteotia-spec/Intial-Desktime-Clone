@@ -27,7 +27,6 @@ import {
 import {
   DesktimeSummaryGrid,
   formatClockLabel,
-  formatShortDuration,
   type DesktimeDailySummary,
 } from '../components/DesktimeSummaryGrid';
 
@@ -500,42 +499,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
           </div>
           </div>
 
-          {/* Team Aggregate Productivity Strip */}
-          {summaryStats?.teamMetrics && (
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-white dark:bg-zinc-900 rounded-3xl p-4 shadow-md border border-gray-100 dark:border-zinc-800 text-xs">
-              <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
-                <span className="text-[10px] font-bold uppercase text-gray-400 block">Team Productive</span>
-                <span className="font-bold text-sm text-desktime-green">
-                  {formatShortDuration(summaryStats.teamMetrics.totalProductiveSeconds)}
-                </span>
-              </div>
-              <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
-                <span className="text-[10px] font-bold uppercase text-gray-400 block">Team Active</span>
-                <span className="font-bold text-sm text-gray-900 dark:text-white">
-                  {formatShortDuration(summaryStats.teamMetrics.totalDesktimeSeconds)}
-                </span>
-              </div>
-              <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
-                <span className="text-[10px] font-bold uppercase text-gray-400 block">Team At Work</span>
-                <span className="font-bold text-sm text-gray-900 dark:text-white">
-                  {formatShortDuration(summaryStats.teamMetrics.totalTimeAtWorkSeconds)}
-                </span>
-              </div>
-              <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
-                <span className="text-[10px] font-bold uppercase text-gray-400 block">Avg Effectiveness</span>
-                <span className="font-bold text-sm text-desktime-green">
-                  {summaryStats.teamMetrics.avgEffectivenessPct.toFixed(1)}%
-                </span>
-              </div>
-              <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
-                <span className="text-[10px] font-bold uppercase text-gray-400 block">Avg Productivity</span>
-                <span className="font-bold text-sm text-desktime-green">
-                  {summaryStats.teamMetrics.avgProductivityPct.toFixed(1)}%
-                </span>
-              </div>
-            </div>
-          )}
-
           {/* Inspected Employee Daily Overview (only shown when Admin selects an employee row) */}
           {inspectedEmployee && (
             <div ref={inspectorRef} className="bg-gray-50/70 dark:bg-zinc-900/50 rounded-3xl p-5 border border-gray-200/70 dark:border-zinc-800 space-y-3">
@@ -969,8 +932,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                   <th scope="col" className="px-5 py-3">Employee</th>
                   <th scope="col" className="px-5 py-3">Desktop App Health</th>
                   <th scope="col" className="px-5 py-3">Arrival / Left</th>
-                  <th scope="col" className="px-5 py-3">Productive / Active</th>
-                  <th scope="col" className="px-5 py-3">Eff. / Prod.</th>
                   <th scope="col" className="px-5 py-3">Current Project / Task</th>
                   <th scope="col" className="px-5 py-3">Last Contact</th>
                   <th scope="col" className="px-5 py-3 text-right">Details</th>
@@ -1095,26 +1056,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
                         </div>
                       </td>
 
-                      {/* Productive / Active */}
-                      <td className="px-5 py-3.5 text-xs">
-                        <div className="font-bold text-desktime-green">
-                          {formatShortDuration(m?.productiveSeconds)}
-                        </div>
-                        <div className="text-[11px] text-gray-500 dark:text-zinc-400 mt-0.5">
-                          Active: {formatShortDuration(m?.desktimeSeconds)} · Work: {formatShortDuration(m?.timeAtWorkSeconds)}
-                        </div>
-                      </td>
-
-                      {/* Effectiveness / Productivity */}
-                      <td className="px-5 py-3.5 text-xs font-mono">
-                        <div className="font-bold text-gray-800 dark:text-zinc-200">
-                          {(m?.effectivenessPct ?? 0).toFixed(1)}%
-                        </div>
-                        <div className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-0.5">
-                          {(m?.productivityPct ?? 0).toFixed(1)}% prod
-                        </div>
-                      </td>
-
                       {/* Current Project / Task */}
                       <td className="px-5 py-3.5">
                         {emp.currentProject ? (
@@ -1174,7 +1115,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
 
                 {paginatedUsers.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
+                    <td colSpan={6} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
                       <div className="max-w-sm mx-auto flex flex-col items-center">
                         <Users className="w-8 h-8 text-gray-300 dark:text-zinc-600 mb-2" />
                         <p className="font-semibold text-gray-700 dark:text-zinc-300 text-sm">
