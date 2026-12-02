@@ -408,137 +408,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
       {/* Admin KPI Overview vs Employee Personal Workday Cards */}
       {user?.role === 'ADMIN' && !personalView ? (
         <div className="space-y-6">
-          {/* Admin Live Workday Timer + Team Productivity Strip */}
-          <div className="bg-white dark:bg-zinc-900 rounded-3xl p-5 shadow-xl border border-gray-100 dark:border-zinc-800 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-4">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-800 flex items-center justify-center text-desktime-green">
-                  <Clock className="w-5 h-5" />
-                </div>
-                <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 block">
-                    Your Live Timer
-                  </span>
-                  <span className="text-2xl font-mono font-extrabold text-gray-900 dark:text-white">
-                    {formatTime(totalSeconds)}
-                  </span>
-                </div>
-              </div>
-
-              <div className="h-8 w-px bg-gray-100 dark:bg-zinc-800 hidden sm:block" />
-
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span
-                  className={`px-2.5 py-1 rounded-full font-bold flex items-center gap-1.5 ${
-                    !isDesktopApp && !isDesktopActive
-                      ? 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400'
-                      : isOnBreak
-                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
-                      : isClockedIn
-                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-400'
-                      : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-zinc-400'
-                  }`}
-                >
-                  <span
-                    className={`w-2 h-2 rounded-full ${
-                      !isDesktopApp && !isDesktopActive
-                        ? 'bg-zinc-400'
-                        : isOnBreak
-                        ? 'bg-amber-500'
-                        : isClockedIn
-                        ? 'bg-emerald-500 animate-pulse'
-                        : 'bg-gray-400'
-                    }`}
-                  />
-                  {!isDesktopApp && !isDesktopActive
-                    ? 'Desktop Offline'
-                    : isOnBreak
-                    ? `On ${breakDurationMinutes === 60 ? '1h' : `${breakDurationMinutes}m`} Break (${Math.floor(breakSecondsLeft / 60)}m left)`
-                    : isClockedIn
-                    ? isIdle
-                      ? 'Idle'
-                      : 'Tracking Active'
-                    : 'Paused'}
-                </span>
-
-                {(isDesktopApp || isDesktopActive) && isOnBreak && (
-                  <button
-                    type="button"
-                    onClick={() => endBreak()}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer transition-all"
-                  >
-                    End Break Early
-                  </button>
-                )}
-
-                {(isDesktopApp || isDesktopActive) && !isOnBreak && (
-                  <>
-                    {!isClockedIn && (
-                      <button
-                        type="button"
-                        onClick={() => clockIn()}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-desktime-green hover:bg-emerald-600 text-white font-bold cursor-pointer transition-all"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" /> Resume
-                      </button>
-                    )}
-                    <div className="inline-flex items-center gap-1 bg-indigo-50/70 dark:bg-indigo-950/30 p-1 rounded-xl border border-indigo-100 dark:border-indigo-900/40">
-                      <span className="inline-flex items-center gap-1 px-2 text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
-                        <Coffee className="w-3.5 h-3.5" /> Break:
-                      </span>
-                      {breakOptions.map((opt) => (
-                        <button
-                          key={opt.minutes}
-                          type="button"
-                          onClick={() => startBreak(opt.minutes)}
-                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-900 hover:bg-indigo-600 hover:text-white text-indigo-700 dark:text-indigo-300 font-bold transition-all cursor-pointer shadow-xs"
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Quick Team Aggregate DeskTime Metrics */}
-            {summaryStats?.teamMetrics && (
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
-                <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
-                  <span className="text-[10px] font-bold uppercase text-gray-400 block">Team Productive</span>
-                  <span className="font-bold text-sm text-desktime-green">
-                    {formatShortDuration(summaryStats.teamMetrics.totalProductiveSeconds)}
-                  </span>
-                </div>
-                <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
-                  <span className="text-[10px] font-bold uppercase text-gray-400 block">Team Active</span>
-                  <span className="font-bold text-sm text-gray-900 dark:text-white">
-                    {formatShortDuration(summaryStats.teamMetrics.totalDesktimeSeconds)}
-                  </span>
-                </div>
-                <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
-                  <span className="text-[10px] font-bold uppercase text-gray-400 block">Team At Work</span>
-                  <span className="font-bold text-sm text-gray-900 dark:text-white">
-                    {formatShortDuration(summaryStats.teamMetrics.totalTimeAtWorkSeconds)}
-                  </span>
-                </div>
-                <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
-                  <span className="text-[10px] font-bold uppercase text-gray-400 block">Avg Effectiveness</span>
-                  <span className="font-bold text-sm text-desktime-green">
-                    {summaryStats.teamMetrics.avgEffectivenessPct.toFixed(1)}%
-                  </span>
-                </div>
-                <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
-                  <span className="text-[10px] font-bold uppercase text-gray-400 block">Avg Productivity</span>
-                  <span className="font-bold text-sm text-desktime-green">
-                    {summaryStats.teamMetrics.avgProductivityPct.toFixed(1)}%
-                  </span>
-                </div>
-              </div>
-            )}
-          </div>
-
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
           {/* Card 1: Active Working */}
           <div
@@ -631,34 +500,64 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
           </div>
           </div>
 
-          {/* DeskTime Daily Metrics & Productivity Bar (Inspected Employee or Admin's Own DeskTime) */}
-          <div ref={inspectorRef} className="bg-gray-50/70 dark:bg-zinc-900/50 rounded-3xl p-5 border border-gray-200/70 dark:border-zinc-800 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-gray-500 dark:text-zinc-400">
-                {inspectedEmployee
-                  ? `Viewing live metrics breakdown for ${inspectedEmployee.firstName} ${inspectedEmployee.lastName}`
-                  : 'Viewing your own daily summary — click any employee row below to inspect their metrics & Productivity bar'}
-              </span>
-              {inspectedEmployee && (
+          {/* Team Aggregate Productivity Strip */}
+          {summaryStats?.teamMetrics && (
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-white dark:bg-zinc-900 rounded-3xl p-4 shadow-md border border-gray-100 dark:border-zinc-800 text-xs">
+              <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
+                <span className="text-[10px] font-bold uppercase text-gray-400 block">Team Productive</span>
+                <span className="font-bold text-sm text-desktime-green">
+                  {formatShortDuration(summaryStats.teamMetrics.totalProductiveSeconds)}
+                </span>
+              </div>
+              <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
+                <span className="text-[10px] font-bold uppercase text-gray-400 block">Team Active</span>
+                <span className="font-bold text-sm text-gray-900 dark:text-white">
+                  {formatShortDuration(summaryStats.teamMetrics.totalDesktimeSeconds)}
+                </span>
+              </div>
+              <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
+                <span className="text-[10px] font-bold uppercase text-gray-400 block">Team At Work</span>
+                <span className="font-bold text-sm text-gray-900 dark:text-white">
+                  {formatShortDuration(summaryStats.teamMetrics.totalTimeAtWorkSeconds)}
+                </span>
+              </div>
+              <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
+                <span className="text-[10px] font-bold uppercase text-gray-400 block">Avg Effectiveness</span>
+                <span className="font-bold text-sm text-desktime-green">
+                  {summaryStats.teamMetrics.avgEffectivenessPct.toFixed(1)}%
+                </span>
+              </div>
+              <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/50 border border-gray-100 dark:border-zinc-800">
+                <span className="text-[10px] font-bold uppercase text-gray-400 block">Avg Productivity</span>
+                <span className="font-bold text-sm text-desktime-green">
+                  {summaryStats.teamMetrics.avgProductivityPct.toFixed(1)}%
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Inspected Employee Daily Overview (only shown when Admin selects an employee row) */}
+          {inspectedEmployee && (
+            <div ref={inspectorRef} className="bg-gray-50/70 dark:bg-zinc-900/50 rounded-3xl p-5 border border-gray-200/70 dark:border-zinc-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-gray-500 dark:text-zinc-400">
+                  Viewing live metrics breakdown for {inspectedEmployee.firstName} {inspectedEmployee.lastName}
+                </span>
                 <button
                   type="button"
                   onClick={() => setInspectedUserId(null)}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 text-xs font-bold text-gray-600 dark:text-zinc-300 hover:bg-gray-100 cursor-pointer"
                 >
-                  <X className="w-3.5 h-3.5" /> Back to My Summary
+                  <X className="w-3.5 h-3.5" /> Close
                 </button>
-              )}
+              </div>
+              <DesktimeSummaryGrid
+                title={`${inspectedEmployee.firstName} ${inspectedEmployee.lastName}'s Daily Overview`}
+                userId={inspectedEmployee.userId}
+                liveTodayOverride={inspectedEmployee.todayMetrics}
+              />
             </div>
-            <DesktimeSummaryGrid
-              title={
-                inspectedEmployee
-                  ? `${inspectedEmployee.firstName} ${inspectedEmployee.lastName}'s Daily Overview`
-                  : 'My Daily Overview'
-              }
-              userId={inspectedEmployee ? inspectedEmployee.userId : null}
-              liveTodayOverride={inspectedEmployee ? inspectedEmployee.todayMetrics : liveTodayMetricsOverride}
-            />
-          </div>
+          )}
         </div>
       ) : (
         /* Employee Workday Cards + Complete My Daily Overview Grid */
