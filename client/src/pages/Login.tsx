@@ -10,7 +10,7 @@ export const Login: React.FC = () => {
 
   React.useEffect(() => {
     if (user) {
-      navigate('/dashboard', { replace: true });
+      navigate(user.role === 'ADMIN' ? '/my-dashboard' : '/dashboard', { replace: true });
     }
   }, [user, navigate]);
 
@@ -30,7 +30,7 @@ export const Login: React.FC = () => {
     setIsLoading(true);
     try {
       await login(email, password, rememberMe);
-      navigate('/dashboard');
+      navigate('/');
     } catch (err: any) {
       toast.error(err.message || 'Login failed. Please verify credentials.');
     } finally {

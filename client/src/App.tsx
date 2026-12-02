@@ -1,5 +1,5 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { SocketProvider } from './context/SocketContext';
 import { TimerProvider } from './context/TimerContext';
 import { Layout } from './components/layout/Layout';
@@ -13,6 +13,14 @@ import { Projects } from './pages/Projects';
 import { AuditLogs } from './pages/AuditLogs';
 import { Settings } from './pages/Settings';
 import { Toaster } from 'react-hot-toast';
+
+function RoleHomeRedirect() {
+  const { user } = useAuth();
+  if (user?.role === 'ADMIN') {
+    return <Navigate to="/my-dashboard" replace />;
+  }
+  return <Navigate to="/dashboard" replace />;
+}
 
 function App() {
   return (
@@ -28,7 +36,7 @@ function App() {
               
               {/* Protected Routes Wrapper */}
               <Route element={<Layout />}>
-                <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                <Route path="/" element={<RoleHomeRedirect />} />
                 <Route path="/dashboard" element={<Dashboard />} />
                 <Route path="/reports" element={<Reports />} />
                 <Route path="/my-dashboard" element={<Dashboard personalView={true} />} />
@@ -42,7 +50,7 @@ function App() {
               </Route>
               
               {/* Fallback */}
-              <Route path="*" element={<Navigate to="/dashboard" replace />} />
+              <Route path="*" element={<RoleHomeRedirect />} />
             </Routes>
           </Router>
         </TimerProvider>

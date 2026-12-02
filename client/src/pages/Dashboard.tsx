@@ -579,6 +579,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
       ) : (
         /* Employee Workday Cards + Complete My Daily Overview Grid */
         <div className="space-y-8">
+        {user?.role !== 'ADMIN' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
         {/* Playback Control Card */}
         <div className="lg:col-span-1 bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-xl border border-gray-100 dark:border-zinc-800 flex flex-col justify-between">
@@ -755,8 +756,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ personalView: propPersonal
           </button>
         </div>
       </div>
+        )}
 
-        {/* 10-Card Daily Summary & Productivity Bar for Employee */}
+        {/* 10-Card Daily Summary & Productivity Bar */}
         <DesktimeSummaryGrid title="My Daily Overview" liveTodayOverride={liveTodayMetricsOverride} />
       </div>
       )}
