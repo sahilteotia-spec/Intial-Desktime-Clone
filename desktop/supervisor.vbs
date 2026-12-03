@@ -7,6 +7,12 @@ strLocalAppData = WshShell.ExpandEnvironmentStrings("%LOCALAPPDATA%")
 strAppData = WshShell.ExpandEnvironmentStrings("%APPDATA%")
 strExe = strLocalAppData & "\Programs\sr-track\SR TRACK.exe"
 strConfig = strAppData & "\sr-track\steady_rabbit_config.json"
+strAppDataDir = strAppData & "\sr-track"
+
+' Never lock the installation folder as CWD during NSIS updates
+If fso.FolderExists(strAppDataDir) Then
+    WshShell.CurrentDirectory = strAppDataDir
+End If
 
 ' Ensure strictly 1 supervisor instance runs
 Set objWMIService = GetObject("winmgmts:\\.\root\cimv2")
@@ -53,9 +59,25 @@ Do
         updatingCycles = 0
     End If
 
+    ' Check if NSIS installer is actively executing before attempting recovery
+    setupRunning = False
+    If isUpdating And updatingCycles > 10 Then
+        Set colSetup = objWMIService.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name = 'SR-TRACK-Setup.exe'")
+        If Err.Number = 0 Then
+            For Each sp In colSetup
+                setupRunning = True
+                Exit For
+            Next
+        End If
+        Err.Clear
+        If setupRunning Then
+            updatingCycles = 10
+        End If
+    End If
+
     ' Pause up to ~45s while installer swaps SR TRACK.exe, then recover automatically if it stayed closed
     allowRevive = False
-    If isUpdating And updatingCycles > 15 And Not isOnBreak Then
+    If isUpdating And updatingCycles > 15 And Not setupRunning And Not isOnBreak Then
         allowRevive = True
     ElseIf isWeekday And Not isOnBreak And Not isUpdating Then
         allowRevive = True

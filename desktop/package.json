@@ -1,6 +1,6 @@
 {
   "name": "sr-track",
-  "version": "1.0.18",
+  "version": "1.0.19",
   "description": "Desktop tracking companion agent for Steady Rabbit",
   "main": "main.js",
   "scripts": {

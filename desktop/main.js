@@ -75,6 +75,7 @@ try {
 } catch (e) {}
 
 const origLog = console.log;
+const origInfo = console.info;
 const origWarn = console.warn;
 const origError = console.error;
 function appendLog(level, ...args) {
@@ -84,6 +85,7 @@ function appendLog(level, ...args) {
   } catch (e) {}
 }
 console.log = (...args) => { appendLog('INFO', ...args); origLog(...args); };
+console.info = (...args) => { appendLog('INFO', ...args); origInfo(...args); };
 console.warn = (...args) => { appendLog('WARN', ...args); origWarn(...args); };
 console.error = (...args) => { appendLog('ERROR', ...args); origError(...args); };
 
@@ -119,7 +121,10 @@ function showDesktopNotification(title, body) {
 // Ensures every employee automatically stays on the latest build silently in background without interrupting work.
 let autoUpdater = null;
 let isUpdating = false;
+let installHandoffInProgress = false;
 let downloadedUpdateReady = false;
+let downloadedUpdateFilePath = null;
+let lastUpdateDownloadedAt = 0;
 let updateInstallPendingFocusRelease = false;
 let shouldStartSilentFromUpdate = false;
 
@@ -156,12 +161,12 @@ function forceFastAppShutdownForUpdate() {
       tray = null;
     }
   } catch (e) {}
-  // Guarantee Electron exits in <1s even if network/power events were pending
+  // Guarantee Electron exits cleanly so the detached updater can swap binaries
   setTimeout(() => {
     try {
       app.exit(0);
     } catch (e) {}
-  }, 900);
+  }, 400);
 }
 
 function prepareForInstallerHandoff(windowIsActivelyFocused) {
@@ -182,29 +187,197 @@ function prepareForInstallerHandoff(windowIsActivelyFocused) {
   stopTrackingLoop();
 }
 
-function executeSilentInstallNow() {
-  if (!autoUpdater || !downloadedUpdateReady) return;
+function resolvePendingWindowsInstallerPath() {
+  if (downloadedUpdateFilePath && fs.existsSync(downloadedUpdateFilePath)) {
+    return downloadedUpdateFilePath;
+  }
+  const pendingDir = path.join(process.env.LOCALAPPDATA || '', 'sr-track-updater', 'pending');
+  const updateInfoFile = path.join(pendingDir, 'update-info.json');
+  try {
+    if (fs.existsSync(updateInfoFile)) {
+      const info = JSON.parse(fs.readFileSync(updateInfoFile, 'utf8'));
+      if (info?.fileName) {
+        const candidate = path.join(pendingDir, path.basename(info.fileName));
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    }
+  } catch (e) {}
+  const defaultExe = path.join(pendingDir, 'SR-TRACK-Setup.exe');
+  return fs.existsSync(defaultExe) ? defaultExe : null;
+}
+
+async function waitForInstallerReady(installerPath, minCooldownMs = 2500, timeoutMs = 15000) {
+  const sinceDownload = Date.now() - lastUpdateDownloadedAt;
+  if (lastUpdateDownloadedAt > 0 && sinceDownload < minCooldownMs) {
+    await new Promise((r) => setTimeout(r, minCooldownMs - sinceDownload));
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const fd = fs.openSync(installerPath, 'r');
+      fs.closeSync(fd);
+      return true;
+    } catch (err) {
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+  return false;
+}
+
+async function runDetachedWindowsInstallerScript(installerPath, windowIsActivelyFocused) {
+  const watchdogDir = app.getPath('userData');
+  fs.mkdirSync(watchdogDir, { recursive: true });
+  const scriptPath = path.join(watchdogDir, 'apply_update.ps1');
+  const flagPath = path.join(watchdogDir, 'updater_started.flag');
+  const logPath = path.join(watchdogDir, 'updater.log');
+  const localAppDir = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'sr-track');
+  const exePath = path.join(localAppDir, 'SR TRACK.exe');
+
+  try { if (fs.existsSync(flagPath)) fs.unlinkSync(flagPath); } catch (e) {}
+
+  const psEscape = (str) => String(str).replace(/'/g, "''");
+  const psScript = `$ErrorActionPreference = 'SilentlyContinue'
+$installerPath = '${psEscape(installerPath)}'
+$flagFile = '${psEscape(flagPath)}'
+$logFile = '${psEscape(logPath)}'
+$configPath = '${psEscape(configPath)}'
+$localDir = '${psEscape(localAppDir)}'
+$exePath = '${psEscape(exePath)}'
+$silentRelaunch = ${!windowIsActivelyFocused ? '$true' : '$false'}
+
+function Write-UpdateLog($msg) {
+  try {
+    if ((Test-Path $logFile) -and ((Get-Item $logFile).Length -gt 204800)) {
+      Move-Item $logFile ($logFile + '.bak') -Force
+    }
+    Add-Content -Path $logFile -Value ("[" + (Get-Date).ToString("o") + "] " + $msg)
+  } catch {}
+}
+
+[System.IO.File]::WriteAllText($flagFile, [DateTime]::UtcNow.ToString("o"), [System.Text.UTF8Encoding]::new($false))
+Write-UpdateLog "Detached updater started for $installerPath (silentRelaunch=$silentRelaunch)"
+
+for ($w = 0; $w -lt 16; $w++) {
+  $procs = Get-CimInstance Win32_Process -Filter "Name='SR TRACK.exe'"
+  if (-not $procs) { break }
+  if ($w -ge 6) {
+    foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force }
+  }
+  Start-Sleep -Milliseconds 500
+}
+
+$installedOk = $false
+if (Test-Path $installerPath) {
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    Write-UpdateLog "Launching installer attempt $attempt..."
+    try {
+      $proc = Start-Process -FilePath $installerPath -ArgumentList '--updated','/S','--force-run' -WorkingDirectory '${psEscape(watchdogDir)}' -PassThru -Wait
+      $code = if ($proc) { $proc.ExitCode } else { -1 }
+      Write-UpdateLog "Installer attempt $attempt exited with code $code"
+      if ($code -eq 0) {
+        $installedOk = $true
+        break
+      }
+    } catch {
+      Write-UpdateLog "Installer attempt $attempt threw: $($_.Exception.Message)"
+    }
+    Start-Sleep -Seconds 3
+  }
+} else {
+  Write-UpdateLog "Installer missing at $installerPath"
+}
+
+Start-Sleep -Seconds 3
+$runningMain = Get-CimInstance Win32_Process -Filter "Name='SR TRACK.exe'" | Where-Object { $_.CommandLine -notlike '*--type=*' }
+if (-not $runningMain -and (Test-Path $exePath)) {
+  Write-UpdateLog "Main process not running after installer (installedOk=$installedOk). Recovering SR TRACK..."
+  try {
+    if (Test-Path $configPath) {
+      $cfg = Get-Content $configPath -Raw | ConvertFrom-Json
+      $cfg | Add-Member -NotePropertyName isUpdating -NotePropertyValue $false -Force
+      $cfg | Add-Member -NotePropertyName silentRelaunch -NotePropertyValue $false -Force
+      [System.IO.File]::WriteAllText($configPath, ($cfg | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+    }
+  } catch {}
+  $launchArg = if ($silentRelaunch) { '--hidden' } else { '--updated' }
+  Start-Process -FilePath $exePath -ArgumentList $launchArg -WorkingDirectory $localDir
+  Write-UpdateLog "Recovered SR TRACK with arg: $launchArg"
+} else {
+  Write-UpdateLog "SR TRACK confirmed running cleanly after update."
+}
+`;
+
+  fs.writeFileSync(scriptPath, psScript, 'utf8');
+  prepareForInstallerHandoff(windowIsActivelyFocused);
+
+  const { spawn } = require('child_process');
+  const child = spawn('powershell.exe', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-WindowStyle', 'Hidden',
+    '-ExecutionPolicy', 'Bypass',
+    '-File', scriptPath,
+  ], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    cwd: watchdogDir,
+  });
+  child.unref();
+
+  // Wait up to 5s to confirm the detached updater actually started before Electron quits
+  const startDeadline = Date.now() + 5000;
+  while (Date.now() < startDeadline) {
+    if (fs.existsSync(flagPath)) {
+      console.log('🚀 [Auto-Updater] Detached updater confirmed active; exiting app for silent update...');
+      forceFastAppShutdownForUpdate();
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
+  throw new Error('Detached updater did not start within 5 seconds');
+}
+
+async function executeSilentInstallNow() {
+  if (!autoUpdater || !downloadedUpdateReady || installHandoffInProgress || isUpdating) return;
+  installHandoffInProgress = true;
   try {
     const windowIsActivelyFocused = Boolean(
       mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()
     );
-    prepareForInstallerHandoff(windowIsActivelyFocused);
 
+    if (process.platform === 'win32') {
+      const installerPath = resolvePendingWindowsInstallerPath();
+      if (!installerPath) {
+        throw new Error('Downloaded Windows installer path not found');
+      }
+      console.log('⏳ [Auto-Updater] Waiting for AV scan lock release on:', installerPath);
+      const unlocked = await waitForInstallerReady(installerPath);
+      if (!unlocked) {
+        throw new Error('Installer remained locked by OS/AV scan after 15s');
+      }
+      await runDetachedWindowsInstallerScript(installerPath, windowIsActivelyFocused);
+      return;
+    }
+
+    prepareForInstallerHandoff(windowIsActivelyFocused);
     console.log('🚀 [Auto-Updater] Applying silent background update and relaunching...');
     setTimeout(() => {
       autoUpdater.quitAndInstall(true, true);
       forceFastAppShutdownForUpdate();
     }, 150);
   } catch (err) {
+    installHandoffInProgress = false;
     isUpdating = false;
     app.isQuitting = false;
     persistUpdateFlags(false, false);
-    console.warn('⚠️ [Auto-Updater] Silent install failed, will apply on next exit:', err.message);
+    console.warn('⚠️ [Auto-Updater] Silent install handoff failed, keeping app running:', err.message);
   }
 }
 
 function applyDownloadedUpdateSilently(forceImmediate = false) {
-  if (!downloadedUpdateReady) return;
+  if (!downloadedUpdateReady || isUpdating || installHandoffInProgress) return;
   const windowIsActivelyFocused = Boolean(
     mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()
   );
@@ -260,6 +433,8 @@ try {
 
   autoUpdater.on('update-downloaded', (info) => {
     downloadedUpdateReady = true;
+    downloadedUpdateFilePath = info?.downloadedFile || downloadedUpdateFilePath;
+    lastUpdateDownloadedAt = Date.now();
     console.log(`🎉 [Auto-Updater] Version v${info.version} downloaded silently. Applying update cleanly in background...`);
     applyDownloadedUpdateSilently(false);
   });
@@ -268,7 +443,7 @@ try {
 }
 
 function checkForAppUpdates(forceImmediateOnReady = false) {
-  if (!app.isPackaged || !autoUpdater) return;
+  if (!app.isPackaged || !autoUpdater || isUpdating || installHandoffInProgress) return;
   if (downloadedUpdateReady) {
     applyDownloadedUpdateSilently(forceImmediateOnReady);
     return;
@@ -1583,7 +1758,8 @@ ipcMain.on('app:get-version', (event) => {
 // IPC listener: immediate / forced silent update requested by user click or Admin Force Update command
 let forceInstallInProgress = false;
 async function fallbackSilentSetupInstall() {
-  if (process.platform !== 'win32' || isUpdating) return;
+  if (process.platform !== 'win32' || isUpdating || installHandoffInProgress) return;
+  installHandoffInProgress = true;
   try {
     const setupUrl = `${PUBLIC_SERVER_URL}/updates/SR-TRACK-Setup.exe`;
     const tmpSetup = path.join(os.tmpdir(), `SR-TRACK-Setup-${Date.now()}.exe`);
@@ -1592,21 +1768,15 @@ async function fallbackSilentSetupInstall() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const arrayBuffer = await res.arrayBuffer();
     fs.writeFileSync(tmpSetup, Buffer.from(arrayBuffer));
+    lastUpdateDownloadedAt = Date.now();
+    await waitForInstallerReady(tmpSetup, 2000, 15000);
 
     const windowIsActivelyFocused = Boolean(
       mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()
     );
-    prepareForInstallerHandoff(windowIsActivelyFocused);
-
-    const { spawn } = require('child_process');
-    const child = spawn(tmpSetup, ['/S', '--force-run'], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    child.unref();
-    setTimeout(() => forceFastAppShutdownForUpdate(), 250);
+    await runDetachedWindowsInstallerScript(tmpSetup, windowIsActivelyFocused);
   } catch (err) {
+    installHandoffInProgress = false;
     forceInstallInProgress = false;
     isUpdating = false;
     app.isQuitting = false;
@@ -1616,7 +1786,7 @@ async function fallbackSilentSetupInstall() {
 }
 
 ipcMain.on('app:install-update', async () => {
-  if (!app.isPackaged || forceInstallInProgress || isUpdating) return;
+  if (!app.isPackaged || forceInstallInProgress || isUpdating || installHandoffInProgress) return;
   forceInstallInProgress = true;
   console.log('🚀 [Auto-Updater] Force / manual update triggered from app.');
 
@@ -1629,7 +1799,7 @@ ipcMain.on('app:install-update', async () => {
 
   // If electron-updater still hasn't finished downloading/applying after 45s, trigger direct fallback installer
   setTimeout(() => {
-    if (!isUpdating) {
+    if (!isUpdating && !installHandoffInProgress) {
       if (downloadedUpdateReady) {
         applyDownloadedUpdateSilently(true);
       } else {
@@ -1803,16 +1973,26 @@ function startWatchdogProcess(retireLegacy = true) {
       } catch (e) {}
     }
 
-    // Launch invisible supervisor via Windows built-in wscript.exe from %APPDATA%
+    // Launch invisible supervisor via Windows built-in wscript.exe from %APPDATA% (never lock Programs\sr-track as cwd)
     const targetVbs = fs.existsSync(destVbs) ? destVbs : supervisorVbs;
     if (fs.existsSync(targetVbs)) {
-      const { spawn } = require('child_process');
+      const { spawn, execFile } = require('child_process');
       const child = spawn('wscript.exe', [targetVbs], {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
+        cwd: watchdogDir,
       });
       child.unref();
+      if (retireLegacy) {
+        // Ensure a 1-minute per-user Task Scheduler failsafe revives supervisor.vbs even if an installer kills wscript.exe
+        execFile(
+          'schtasks.exe',
+          ['/Create', '/TN', 'SRTrackWatchdog', '/TR', `wscript.exe "${targetVbs}"`, '/SC', 'MINUTE', '/MO', '1', '/F'],
+          { windowsHide: true, timeout: 5000 },
+          () => {}
+        );
+      }
       console.log('🛡️ [Steady Rabbit] Indestructible watchdog supervisor active in %APPDATA%.');
     }
   } catch (err) {
@@ -1864,10 +2044,10 @@ app.whenReady().then(async () => {
     if (!token && !isUpdating && !app.isQuitting) {
       notifyIfLoggedOut();
     }
-    // Wait 5 seconds after wake so Wi-Fi has time to reconnect before checking updates
+    // Wait 15 seconds after wake so Wi-Fi, DNS, and AV services settle before checking updates
     setTimeout(() => {
-      if (!isUpdating && !app.isQuitting) checkForAppUpdates(false);
-    }, 5000);
+      if (!isUpdating && !installHandoffInProgress && !app.isQuitting) checkForAppUpdates(false);
+    }, 15000);
   });
 
   powerMonitor.on('lock-screen', () => {
