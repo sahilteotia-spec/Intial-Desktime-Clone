@@ -1765,7 +1765,7 @@ function updateTrayStatus() {
   });
   menuItems.push({ type: 'separator' });
   menuItems.push({
-    label: `✅ SR TRACK v${app.getVersion()} • Protected`,
+    label: `🛡️ SR TRACK v${app.getVersion()} • Auto-Sync Active`,
     enabled: false,
   });
 
