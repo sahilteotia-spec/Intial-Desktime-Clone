@@ -122,6 +122,7 @@ function showDesktopNotification(title, body) {
 let autoUpdater = null;
 let isUpdating = false;
 let installHandoffInProgress = false;
+let forceInstallInProgress = false;
 let downloadedUpdateReady = false;
 let downloadedUpdateFilePath = null;
 let lastUpdateDownloadedAt = 0;
@@ -230,10 +231,12 @@ async function runDetachedWindowsInstallerScript(installerPath, windowIsActively
   const scriptPath = path.join(watchdogDir, 'apply_update.ps1');
   const flagPath = path.join(watchdogDir, 'updater_started.flag');
   const logPath = path.join(watchdogDir, 'updater.log');
+  const spawnLogPath = path.join(watchdogDir, 'updater_spawn.log');
   const localAppDir = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'sr-track');
   const exePath = path.join(localAppDir, 'SR TRACK.exe');
 
   try { if (fs.existsSync(flagPath)) fs.unlinkSync(flagPath); } catch (e) {}
+  try { if (fs.existsSync(spawnLogPath)) fs.unlinkSync(spawnLogPath); } catch (e) {}
 
   const psEscape = (str) => String(str).replace(/'/g, "''");
   const psScript = `$ErrorActionPreference = 'SilentlyContinue'
@@ -258,10 +261,10 @@ function Write-UpdateLog($msg) {
 Write-UpdateLog "Detached updater started for $installerPath (silentRelaunch=$silentRelaunch)"
 
 for ($w = 0; $w -lt 16; $w++) {
-  $procs = Get-CimInstance Win32_Process -Filter "Name='SR TRACK.exe'"
+  $procs = Get-Process -Name 'SR TRACK' -ErrorAction SilentlyContinue
   if (-not $procs) { break }
   if ($w -ge 6) {
-    foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force }
+    foreach ($p in $procs) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
   }
   Start-Sleep -Milliseconds 500
 }
@@ -308,35 +311,125 @@ if (-not $runningMain -and (Test-Path $exePath)) {
 `;
 
   fs.writeFileSync(scriptPath, psScript, 'utf8');
-  prepareForInstallerHandoff(windowIsActivelyFocused);
 
   const { spawn } = require('child_process');
-  const child = spawn('powershell.exe', [
-    '-NoProfile',
-    '-NonInteractive',
-    '-WindowStyle', 'Hidden',
-    '-ExecutionPolicy', 'Bypass',
-    '-File', scriptPath,
-  ], {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-    cwd: watchdogDir,
-  });
-  child.unref();
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const cmdExe = process.env.ComSpec || path.join(systemRoot, 'System32', 'cmd.exe');
+  const psExe = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
-  // Wait up to 5s to confirm the detached updater actually started before Electron quits
-  const startDeadline = Date.now() + 5000;
-  while (Date.now() < startDeadline) {
-    if (fs.existsSync(flagPath)) {
-      console.log('🚀 [Auto-Updater] Detached updater confirmed active; exiting app for silent update...');
-      forceFastAppShutdownForUpdate();
-      return true;
+  const waitForUpdaterFlag = async (timeoutMs) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (fs.existsSync(flagPath)) return true;
+      await new Promise((r) => setTimeout(r, 100));
     }
-    await new Promise((r) => setTimeout(r, 100));
+    return false;
+  };
+
+  const launchViaCmdStart = () => {
+    let outFd = null;
+    try {
+      outFd = fs.openSync(spawnLogPath, 'a');
+      // Spawn cmd.exe detached to launch PowerShell via `start /B` (CREATE_NO_WINDOW).
+      // Spawning powershell.exe directly with detached:true (DETACHED_PROCESS) causes it to exit 0 immediately without running -File.
+      const child = spawn(
+        cmdExe,
+        [
+          '/d',
+          '/c',
+          'start',
+          '""',
+          '/B',
+          psExe,
+          '-NoProfile',
+          '-NonInteractive',
+          '-WindowStyle',
+          'Hidden',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          scriptPath,
+        ],
+        {
+          detached: true,
+          stdio: ['ignore', outFd, outFd],
+          windowsHide: true,
+          cwd: watchdogDir,
+        }
+      );
+      child.on('error', (err) => {
+        console.warn('⚠️ [Auto-Updater] cmd.exe spawn error:', err.message);
+      });
+      child.on('exit', (code, signal) => {
+        if (code !== 0 && code !== null) {
+          console.warn(`⚠️ [Auto-Updater] cmd.exe launcher exited with code ${code} (signal: ${signal})`);
+        }
+      });
+      child.unref();
+    } finally {
+      if (outFd !== null) {
+        try { fs.closeSync(outFd); } catch (e) {}
+      }
+    }
+  };
+
+  const launchViaPowerShellStartProcess = () => {
+    let outFd = null;
+    try {
+      outFd = fs.openSync(spawnLogPath, 'a');
+      const psCmd = `Start-Process -FilePath '${psEscape(psExe)}' -ArgumentList '-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File','${psEscape(scriptPath)}' -WorkingDirectory '${psEscape(watchdogDir)}' -WindowStyle Hidden`;
+      const child = spawn(
+        psExe,
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psCmd],
+        {
+          detached: false,
+          stdio: ['ignore', outFd, outFd],
+          windowsHide: true,
+          cwd: watchdogDir,
+        }
+      );
+      child.on('error', (err) => {
+        console.warn('⚠️ [Auto-Updater] fallback powershell spawn error:', err.message);
+      });
+      child.on('exit', (code, signal) => {
+        if (code !== 0 && code !== null) {
+          console.warn(`⚠️ [Auto-Updater] fallback powershell launcher exited with code ${code} (signal: ${signal})`);
+        }
+      });
+      child.unref();
+    } finally {
+      if (outFd !== null) {
+        try { fs.closeSync(outFd); } catch (e) {}
+      }
+    }
+  };
+
+  launchViaCmdStart();
+  let started = await waitForUpdaterFlag(6000);
+
+  if (!started) {
+    console.warn('⚠️ [Auto-Updater] Primary cmd/start detached launcher did not create flag within 6s; trying Start-Process fallback...');
+    launchViaPowerShellStartProcess();
+    started = await waitForUpdaterFlag(6000);
   }
 
-  throw new Error('Detached updater did not start within 5 seconds');
+  if (started) {
+    console.log('🚀 [Auto-Updater] Detached updater confirmed active; exiting app for silent update...');
+    prepareForInstallerHandoff(windowIsActivelyFocused);
+    forceFastAppShutdownForUpdate();
+    return true;
+  }
+
+  try {
+    if (fs.existsSync(spawnLogPath)) {
+      const spawnOutput = fs.readFileSync(spawnLogPath, 'utf8').trim();
+      if (spawnOutput) {
+        console.warn('⚠️ [Auto-Updater] Spawn diagnostic output:', spawnOutput);
+      }
+    }
+  } catch (e) {}
+
+  throw new Error('Detached updater did not start within 12 seconds');
 }
 
 async function executeSilentInstallNow() {
@@ -369,6 +462,7 @@ async function executeSilentInstallNow() {
     }, 150);
   } catch (err) {
     installHandoffInProgress = false;
+    forceInstallInProgress = false;
     isUpdating = false;
     app.isQuitting = false;
     persistUpdateFlags(false, false);
@@ -1756,7 +1850,6 @@ ipcMain.on('app:get-version', (event) => {
 });
 
 // IPC listener: immediate / forced silent update requested by user click or Admin Force Update command
-let forceInstallInProgress = false;
 async function fallbackSilentSetupInstall() {
   if (process.platform !== 'win32' || isUpdating || installHandoffInProgress) return;
   installHandoffInProgress = true;
@@ -1966,9 +2059,10 @@ function startWatchdogProcess(retireLegacy = true) {
     // Retire any legacy watchdog still running from the old Programs\sr-track directory (startup only)
     if (retireLegacy) {
       try {
+        const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
         execSync(
-          'powershell.exe -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process -Filter \\"Name=\'wscript.exe\'\\" | Where-Object { $_.CommandLine -like \'*\\Programs\\sr-track\\supervisor.vbs*\' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"',
-          { stdio: 'ignore', timeout: 3000 }
+          `"${psExe}" -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-CimInstance Win32_Process -Filter \\"Name='wscript.exe'\\" | Where-Object { $_.CommandLine -like '*\\Programs\\sr-track\\supervisor.vbs*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"`,
+          { stdio: 'ignore', timeout: 3000, windowsHide: true }
         );
       } catch (e) {}
     }
