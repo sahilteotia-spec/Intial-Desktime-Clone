@@ -1317,26 +1317,28 @@ function updateTrayStatus() {
   const workHrs = Math.floor(currentTrayInfo.workSeconds / 3600);
   const workMins = Math.floor((currentTrayInfo.workSeconds % 3600) / 60);
 
+  const activeBreakTag = breakDurationMinutes === 60 ? '1h' : `${breakDurationMinutes}m`;
+
   let statusText = 'Paused ⏸️';
   if (!token) {
     statusText = 'Logged Out ⚪';
   } else if (isOnBreak) {
-    statusText = 'On 30m Break ☕';
+    statusText = `On ${activeBreakTag} Break ☕`;
   } else if (isClockedIn) {
     statusText = currentTrayInfo.isIdle ? 'Idle / Break 🟡' : 'Active 🟢';
   }
 
   // Windows Hover Tooltip: Matches dashboard timer exactly!
   const tooltip = !token
-    ? 'Steady Rabbit (Logged Out)\nSign in to start tracking'
-    : `Steady Rabbit (${statusText})\n⏱️ Tracked Today: ${timeFormatted}\n💼 Active: ${workHrs}h ${workMins}m | 📁 ${currentTrayInfo.projectName}`;
+    ? `SR TRACK v${app.getVersion()} (Logged Out)\nSign in to start tracking`
+    : `SR TRACK • ${statusText}\n⏱️ Tracked Today: ${timeFormatted}\n💼 Active: ${workHrs}h ${workMins}m | 📁 ${currentTrayInfo.projectName}`;
   try {
     tray.setToolTip(tooltip);
   } catch (e) {}
 
   // Context menu on right click with live stats, controls and quick access
   const menuItems = [
-    { label: `Steady Rabbit • ${statusText}`, enabled: false },
+    { label: `📊 SR TRACK • ${statusText}`, enabled: false },
   ];
 
   if (!token) {
@@ -1355,6 +1357,12 @@ function updateTrayStatus() {
       },
     });
   } else {
+    if (savedUser?.firstName) {
+      menuItems.push({
+        label: `👤 ${savedUser.firstName} ${savedUser.lastName || ''}`.trim(),
+        enabled: false,
+      });
+    }
     menuItems.push(
       { label: `⏱️ Tracked Today: ${hrs}h ${mins}m ${secs}s`, enabled: false },
       { label: `💼 Active Work Time: ${workHrs}h ${workMins}m`, enabled: false },
@@ -1375,13 +1383,12 @@ function updateTrayStatus() {
   };
 
   const trayBreakOptions = [
-    { minutes: 30, label: '☕ Take Short Break (30m)' },
-    { minutes: 45, label: '☕ Take Break (45m)' },
-    { minutes: 60, label: '☕ Take Break (1h)' },
+    { minutes: 30, label: '☕ Short Break — 30 min' },
+    { minutes: 45, label: '☕ Break — 45 min' },
+    { minutes: 60, label: '☕ Break — 1 hour' },
   ];
 
   if (isOnBreak) {
-    const activeBreakTag = breakDurationMinutes === 60 ? '1h' : `${breakDurationMinutes}m`;
     menuItems.push({
       label: `☕ Private Break Active (${activeBreakTag})`,
       enabled: false,
@@ -1424,7 +1431,7 @@ function updateTrayStatus() {
 
   menuItems.push({ type: 'separator' });
   menuItems.push({
-    label: 'Open Dashboard',
+    label: '🖥️ Open SR TRACK Dashboard',
     click: () => {
       if (!mainWindow || mainWindow.isDestroyed()) {
         createWindow();
@@ -1436,15 +1443,15 @@ function updateTrayStatus() {
     },
   });
   menuItems.push({
-    label: '🔄 Check for Updates Now',
+    label: '⬆️ Check for App Updates',
     click: () => {
-      console.log('🔄 [Tray] User clicked Check for Updates Now.');
+      console.log('⬆️ [Tray] User clicked Check for App Updates.');
       checkForAppUpdates(true);
     },
   });
   menuItems.push({ type: 'separator' });
   menuItems.push({
-    label: `SR TRACK v${app.getVersion()}`,
+    label: `🛡️ SR TRACK v${app.getVersion()} (Auto-Update On)`,
     enabled: false,
   });
 
