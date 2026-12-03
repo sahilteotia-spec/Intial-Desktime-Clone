@@ -1389,13 +1389,13 @@ function updateTrayStatus() {
   } else {
     if (savedUser?.firstName) {
       menuItems.push({
-        label: `👤 ${savedUser.firstName} ${savedUser.lastName || ''}`.trim(),
+        label: `User: ${savedUser.firstName} ${savedUser.lastName || ''}`.trim(),
         enabled: false,
       });
     }
     menuItems.push(
-      { label: `⏱️ Tracked Today: ${hrs}h ${mins}m ${secs}s`, enabled: false },
-      { label: `💼 Active Work Time: ${workHrs}h ${workMins}m`, enabled: false },
+      { label: `Tracked Today: ${hrs}h ${mins}m ${secs}s`, enabled: false },
+      { label: `Active Work Time: ${workHrs}h ${workMins}m`, enabled: false },
       { label: `📁 Project: ${currentTrayInfo.projectName}`, enabled: false },
     );
   }
@@ -1473,15 +1473,30 @@ function updateTrayStatus() {
     },
   });
   menuItems.push({
-    label: '⬆️ Check for App Updates',
+    label: '🔄 Reload App Window',
     click: () => {
-      console.log('⬆️ [Tray] User clicked Check for App Updates.');
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.session
+          .clearCache()
+          .catch(() => {})
+          .finally(() => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.reloadIgnoringCache();
+            }
+          });
+      }
+    },
+  });
+  menuItems.push({
+    label: '🚀 Check for Updates',
+    click: () => {
+      console.log('🚀 [Tray] User clicked Check for Updates.');
       checkForAppUpdates(true);
     },
   });
   menuItems.push({ type: 'separator' });
   menuItems.push({
-    label: `🛡️ SR TRACK v${app.getVersion()} (Auto-Update On)`,
+    label: `🛡️ SR TRACK v${app.getVersion()} • Auto-Update Active`,
     enabled: false,
   });
 
