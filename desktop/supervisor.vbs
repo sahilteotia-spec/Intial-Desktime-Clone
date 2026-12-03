@@ -66,7 +66,14 @@ Do
         Set colProcesses = objWMIService.ExecQuery("SELECT * FROM Win32_Process WHERE Name = 'SR TRACK.exe'")
 
         If Err.Number = 0 Then
-            If colProcesses.Count = 0 Then
+            mainProcCount = 0
+            For Each p In colProcesses
+                If InStr(LCase(p.CommandLine), "--type=") = 0 Then
+                    mainProcCount = mainProcCount + 1
+                End If
+            Next
+
+            If mainProcCount = 0 Then
                 If fso.FileExists(strExe) Then
                     WshShell.Run """" & strExe & """ --hidden", 0, False
                     updatingCycles = 0

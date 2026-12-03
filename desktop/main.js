@@ -53,6 +53,10 @@ let userManuallyPaused = false;
 let isOnBreak = false;
 let breakDurationMinutes = 30;
 let trackingInterval = null;
+let selfHealingInterval = null;
+let settingsRefreshInterval = null;
+let loggedOutReminderInterval = null;
+let autoUpdateInterval = null;
 let offlineLogQueue = [];
 
 // Persistent local config path for session token and auto-login
@@ -140,14 +144,39 @@ function persistUpdateFlags(isUpdatingFlag, silentRelaunchFlag) {
   }
 }
 
+function forceFastAppShutdownForUpdate() {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.destroy();
+    }
+  } catch (e) {}
+  try {
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
+  } catch (e) {}
+  // Guarantee Electron exits in <1s even if network/power events were pending
+  setTimeout(() => {
+    try {
+      app.exit(0);
+    } catch (e) {}
+  }, 900);
+}
+
 function prepareForInstallerHandoff(windowIsActivelyFocused) {
   isUpdating = true;
   app.isQuitting = true;
   // Keep relaunch silent in system tray if user wasn't actively interacting with SR TRACK window
   persistUpdateFlags(true, !windowIsActivelyFocused);
 
-  // Ensure the AppData watchdog is running outside Programs\sr-track so it revives SR TRACK if NSIS exits without relaunching
-  startWatchdogProcess();
+  if (selfHealingInterval) { clearInterval(selfHealingInterval); selfHealingInterval = null; }
+  if (settingsRefreshInterval) { clearInterval(settingsRefreshInterval); settingsRefreshInterval = null; }
+  if (loggedOutReminderInterval) { clearInterval(loggedOutReminderInterval); loggedOutReminderInterval = null; }
+  if (autoUpdateInterval) { clearInterval(autoUpdateInterval); autoUpdateInterval = null; }
+
+  // Ensure the AppData watchdog is running outside Programs\sr-track without blocking on PowerShell
+  startWatchdogProcess(false);
 
   stopWindowWatcherProcess();
   stopTrackingLoop();
@@ -164,7 +193,8 @@ function executeSilentInstallNow() {
     console.log('🚀 [Auto-Updater] Applying silent background update and relaunching...');
     setTimeout(() => {
       autoUpdater.quitAndInstall(true, true);
-    }, 300);
+      forceFastAppShutdownForUpdate();
+    }, 150);
   } catch (err) {
     isUpdating = false;
     app.isQuitting = false;
@@ -1560,7 +1590,7 @@ async function fallbackSilentSetupInstall() {
       windowsHide: true,
     });
     child.unref();
-    setTimeout(() => app.quit(), 400);
+    setTimeout(() => forceFastAppShutdownForUpdate(), 250);
   } catch (err) {
     forceInstallInProgress = false;
     isUpdating = false;
@@ -1724,7 +1754,7 @@ ipcMain.on('break:sync', (event, data) => {
 });
 
 // Silent Background Watchdog Supervisor (Windows)
-function startWatchdogProcess() {
+function startWatchdogProcess(retireLegacy = true) {
   if (process.platform !== 'win32') return;
   // Strictly skip watchdog launch for test builds so it never revives the old installed app
   if (app.getName().includes('test') || process.execPath.includes('win-unpacked') || !app.isPackaged) {
@@ -1748,13 +1778,15 @@ function startWatchdogProcess() {
       try { fs.writeFileSync(destVbs, fs.readFileSync(supervisorVbs, 'utf8'), 'utf8'); } catch (e) {}
     }
 
-    // Retire any legacy watchdog still running from the old Programs\sr-track directory
-    try {
-      execSync(
-        'powershell.exe -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process -Filter \\"Name=\'wscript.exe\'\\" | Where-Object { $_.CommandLine -like \'*\\Programs\\sr-track\\supervisor.vbs*\' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"',
-        { stdio: 'ignore', timeout: 3000 }
-      );
-    } catch (e) {}
+    // Retire any legacy watchdog still running from the old Programs\sr-track directory (startup only)
+    if (retireLegacy) {
+      try {
+        execSync(
+          'powershell.exe -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process -Filter \\"Name=\'wscript.exe\'\\" | Where-Object { $_.CommandLine -like \'*\\Programs\\sr-track\\supervisor.vbs*\' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"',
+          { stdio: 'ignore', timeout: 3000 }
+        );
+      } catch (e) {}
+    }
 
     // Launch invisible supervisor via Windows built-in wscript.exe from %APPDATA%
     const targetVbs = fs.existsSync(destVbs) ? destVbs : supervisorVbs;
@@ -1794,45 +1826,53 @@ app.whenReady().then(async () => {
 
   // 4. Fetch dynamic tracking settings
   await fetchTrackingSettings();
-  setInterval(fetchTrackingSettings, 5 * 60 * 1000); // refresh every 5m
+  settingsRefreshInterval = setInterval(fetchTrackingSettings, 5 * 60 * 1000); // refresh every 5m
 
   // 5. Power & Sleep Monitor (Cross-Platform Windows + macOS)
   powerMonitor.on('suspend', () => {
+    if (isUpdating || app.isQuitting) return;
     console.log('💤 [PowerMonitor] Laptop suspended / lid closed. Auto-pausing attendance...');
     triggerAutoClockOut('Laptop lid closed / Sleep');
   });
 
   powerMonitor.on('resume', async () => {
+    if (isUpdating || app.isQuitting) return;
     console.log('☀️ [PowerMonitor] Laptop resumed / lid opened. Checking auto-attendance resume...');
     await fetchTrackingSettings();
+    if (isUpdating || app.isQuitting) return;
     if (!isWeekend() && !userManuallyPaused && !isOnBreak) {
       await syncAttendanceWithServer();
-      if (!isClockedIn) {
+      if (!isUpdating && !app.isQuitting && !isClockedIn) {
         await triggerAutoClockIn(true);
       }
     }
-    if (!token) {
+    if (!token && !isUpdating && !app.isQuitting) {
       notifyIfLoggedOut();
     }
     // Wait 5 seconds after wake so Wi-Fi has time to reconnect before checking updates
-    setTimeout(() => checkForAppUpdates(false), 5000);
+    setTimeout(() => {
+      if (!isUpdating && !app.isQuitting) checkForAppUpdates(false);
+    }, 5000);
   });
 
   powerMonitor.on('lock-screen', () => {
+    if (isUpdating || app.isQuitting) return;
     console.log('🔒 [PowerMonitor] Screen locked (Win+L). Auto-pausing tracking instantly...');
     triggerAutoClockOut('Screen locked');
   });
 
   powerMonitor.on('unlock-screen', async () => {
+    if (isUpdating || app.isQuitting) return;
     console.log('🔓 [PowerMonitor] Screen unlocked. Resuming tracking...');
     await fetchTrackingSettings();
+    if (isUpdating || app.isQuitting) return;
     if (!isWeekend() && !userManuallyPaused && !isOnBreak) {
       await syncAttendanceWithServer();
-      if (!isClockedIn) {
+      if (!isUpdating && !app.isQuitting && !isClockedIn) {
         await triggerAutoClockIn(true);
       }
     }
-    if (!token) {
+    if (!token && !isUpdating && !app.isQuitting) {
       notifyIfLoggedOut();
     }
   });
@@ -1851,15 +1891,16 @@ app.whenReady().then(async () => {
   }
 
   // Periodic logged-out reminder during core work shift (every 45 minutes)
-  setInterval(() => {
-    if (!token && !isWeekend() && isShiftActive()) {
+  loggedOutReminderInterval = setInterval(() => {
+    if (!isUpdating && !app.isQuitting && !token && !isWeekend() && isShiftActive()) {
       notifyIfLoggedOut();
     }
   }, 45 * 60 * 1000);
 
   // Self-Healing Attendance: If user is actively typing/moving mouse during work shift, verify and auto-resume within 5 seconds
-  setInterval(async () => {
+  selfHealingInterval = setInterval(async () => {
     try {
+      if (isUpdating || app.isQuitting) return;
       if (!userManuallyPaused && !isOnBreak && !isWeekend() && token && isShiftActive()) {
         const osIdleSec = powerMonitor.getSystemIdleTime();
         const title = getActiveWindowTitle();
@@ -1875,15 +1916,19 @@ app.whenReady().then(async () => {
   }, 5000);
 
   // 7. Permanent silent background auto-update checks (startup + every 60 minutes)
-  setTimeout(() => checkForAppUpdates(false), 15000);
-  setInterval(() => checkForAppUpdates(false), 60 * 60 * 1000);
+  setTimeout(() => {
+    if (!isUpdating && !app.isQuitting) checkForAppUpdates(false);
+  }, 15000);
+  autoUpdateInterval = setInterval(() => {
+    if (!isUpdating && !app.isQuitting) checkForAppUpdates(false);
+  }, 60 * 60 * 1000);
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (!isUpdating && !app.isQuitting && BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 
   app.on('browser-window-focus', async () => {
-    if (!isWeekend() && token && !userManuallyPaused && !isOnBreak && !isClockedIn) {
+    if (!isUpdating && !app.isQuitting && !isWeekend() && token && !userManuallyPaused && !isOnBreak && !isClockedIn) {
       console.log('👀 [Steady Rabbit] App focused. Auto-resuming attendance...');
       triggerAutoClockIn();
     }
