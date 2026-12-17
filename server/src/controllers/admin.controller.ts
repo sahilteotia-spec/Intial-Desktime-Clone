@@ -4,6 +4,7 @@ import prisma from '../config/db';
 import redis from '../config/redis';
 import { AuthService } from '../services/auth.service';
 import { TimeService } from '../services/time.service';
+import { EmailService } from '../services/email.service';
 import { AppError } from '../middleware/errorHandler';
 import { getSmartCategory } from '../services/productivityDictionary';
 import { BannerService, getLatestDesktopVersion, AnnouncementBanner } from '../services/banner.service';
@@ -394,11 +395,18 @@ export class AdminController {
         }
       });
 
+      let pendingIds = new Set<string>();
+      try {
+        const members = await redis.smembers('pending_approval_users');
+        pendingIds = new Set(members || []);
+      } catch (e) {}
+
       const sanitized = users.map((u) => {
         const live = onlineMap.get(u.id);
         const crash = crashMap.get(u.id);
         const kill = forceKilledMap.get(u.id);
         const compliance = calculateAppCompliance(u, settings, live, crash, kill);
+        const isPendingApproval = !u.isActive && (pendingIds.has(u.id) || (!u.desktopInstalled && !u.lastDesktopPing));
         return {
           id: u.id,
           email: u.email,
@@ -409,6 +417,7 @@ export class AdminController {
           team: u.team ? { id: u.team.id, name: u.team.name } : null,
           teamId: u.teamId,
           isActive: u.isActive,
+          isPendingApproval,
           avatarUrl: u.avatarUrl,
           mustChangePassword: u.mustChangePassword,
           lastDesktopPing: u.lastDesktopPing,
@@ -422,6 +431,7 @@ export class AdminController {
         };
       });
 
+      res.set('Cache-Control', 'no-store');
       res.status(200).json({ status: 'success', users: sanitized });
     } catch (err) {
       next(err);
@@ -462,7 +472,17 @@ export class AdminController {
         },
       });
 
-      redis.del('cache:db_users_bundle').catch(() => {});
+      await Promise.allSettled([
+        redis.del('cache:db_users_bundle'),
+        redis.srem('pending_approval_users', user.id),
+      ]);
+
+      getIO()?.to('admins').emit('employees_updated', {
+        type: 'created',
+        userId: user.id,
+        name: `${user.firstName} ${user.lastName}`.trim(),
+        email: user.email,
+      });
 
       res.status(201).json({ status: 'success', user, tempPassword: initialPassword });
     } catch (err) {
@@ -493,7 +513,12 @@ export class AdminController {
         },
       });
 
-      redis.del('cache:db_users_bundle').catch(() => {});
+      await redis.del('cache:db_users_bundle').catch(() => {});
+
+      getIO()?.to('admins').emit('employees_updated', {
+        type: 'updated',
+        userId: updated.id,
+      });
 
       res.status(200).json({ status: 'success', user: updated });
     } catch (err) {
@@ -506,7 +531,16 @@ export class AdminController {
       const { id } = req.params;
       const user = await prisma.user.findUnique({ where: { id } });
       if (!user) {
-        throw new AppError('User not found', 404);
+        await Promise.allSettled([
+          redis.del('cache:db_users_bundle'),
+          redis.srem('pending_approval_users', id),
+        ]);
+        return res.status(200).json({
+          status: 'success',
+          alreadyDeleted: true,
+          deletedUserId: id,
+          message: 'Employee already deleted',
+        });
       }
 
       // Prevent self-deletion
@@ -514,7 +548,23 @@ export class AdminController {
         throw new AppError('Cannot delete yourself', 400);
       }
 
-      await prisma.user.delete({ where: { id } });
+      try {
+        await prisma.user.delete({ where: { id } });
+      } catch (deleteErr: any) {
+        if (deleteErr?.code === 'P2025') {
+          await Promise.allSettled([
+            redis.del('cache:db_users_bundle'),
+            redis.srem('pending_approval_users', id),
+          ]);
+          return res.status(200).json({
+            status: 'success',
+            alreadyDeleted: true,
+            deletedUserId: id,
+            message: 'Employee already deleted',
+          });
+        }
+        throw deleteErr;
+      }
 
       await prisma.auditLog.create({
         data: {
@@ -524,9 +574,24 @@ export class AdminController {
         },
       });
 
-      redis.del('cache:db_users_bundle').catch(() => {});
+      await Promise.allSettled([
+        redis.del('cache:db_users_bundle'),
+        redis.srem('pending_approval_users', id),
+      ]);
 
-      res.status(200).json({ status: 'success', message: 'User deleted successfully' });
+      getIO()?.to('admins').emit('employees_updated', {
+        type: 'deleted',
+        userId: id,
+        name: `${user.firstName} ${user.lastName}`.trim(),
+        email: user.email,
+        deletedBy: req.user!.userId,
+      });
+
+      res.status(200).json({
+        status: 'success',
+        deletedUserId: id,
+        message: 'Employee deleted successfully',
+      });
     } catch (err) {
       next(err);
     }
@@ -546,6 +611,16 @@ export class AdminController {
         data: { isActive },
       });
 
+      if (isActive) {
+        const wasPending = await redis.srem('pending_approval_users', id).catch(() => 0);
+        if (wasPending || (!user.isActive && !user.desktopInstalled && !user.lastDesktopPing)) {
+          EmailService.sendAccountApprovedEmail({
+            toEmail: user.email,
+            employeeName: `${user.firstName} ${user.lastName}`,
+          });
+        }
+      }
+
       await prisma.auditLog.create({
         data: {
           userId: req.user!.userId,
@@ -554,7 +629,15 @@ export class AdminController {
         },
       });
 
-      redis.del('cache:db_users_bundle').catch(() => {});
+      await Promise.allSettled([
+        redis.del('cache:db_users_bundle'),
+        redis.srem('pending_approval_users', id),
+      ]);
+
+      getIO()?.to('admins').emit('employees_updated', {
+        type: 'updated',
+        userId: id,
+      });
 
       res.status(200).json({ status: 'success', message: `User account ${isActive ? 'enabled' : 'disabled'} successfully` });
     } catch (err) {
@@ -587,6 +670,7 @@ export class AdminController {
       });
 
       redis.del('cache:db_users_bundle').catch(() => {});
+      redis.srem('pending_approval_users', id).catch(() => {});
 
       res.status(200).json({ status: 'success', screenshotsEnabled: updated.screenshotsEnabled });
     } catch (err) {

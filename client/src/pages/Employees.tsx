@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useSocket } from '../context/SocketContext';
 import {
   UserPlus,
   Edit2,
@@ -25,6 +26,7 @@ import {
   Wifi,
   WifiOff,
   MoreVertical,
+  Loader2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -38,6 +40,7 @@ interface Employee {
   team: { id: string; name: string } | null;
   teamId: string | null;
   isActive: boolean;
+  isPendingApproval?: boolean;
   avatarUrl: string | null;
   mustChangePassword?: boolean;
   desktopInstalled?: boolean;
@@ -66,6 +69,7 @@ interface Team {
 
 export const Employees: React.FC = () => {
   const { fetchWithAuth, accessToken } = useAuth();
+  const { socket } = useSocket();
 
   const getAuthenticatedImageUrl = (url: string) => {
     if (!url) return '';
@@ -136,9 +140,13 @@ export const Employees: React.FC = () => {
   // Password reset input
   const [newPassword, setNewPassword] = useState('');
 
-  // Post-action credential display
+  // Post-action credential display & in-tab delete popups
   const [createdCreds, setCreatedCreds] = useState<{ email: string; tempPass: string; name: string } | null>(null);
   const [resetCreds, setResetCreds] = useState<{ email: string; tempPass: string; name: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Employee | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deletedNotice, setDeletedNotice] = useState<{ name: string; email: string } | null>(null);
+  const selfDeletedIdsRef = useRef<Set<string>>(new Set());
 
   const generateRandomPassword = () => {
     const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -149,11 +157,13 @@ export const Employees: React.FC = () => {
     return pass;
   };
 
-  const fetchEmployeesData = async (retryCount = 0) => {
-    setIsLoading(true);
+  const fetchEmployeesData = async (retryCount = 0, silent = false) => {
+    if (!silent) {
+      setIsLoading(true);
+    }
     try {
       const [usersRes, rolesRes, teamsRes] = await Promise.all([
-        fetchWithAuth('/api/admin/users').catch(() => null),
+        fetchWithAuth('/api/admin/users', { cache: 'no-store' }).catch(() => null),
         fetchWithAuth('/api/admin/roles').catch(() => null),
         fetchWithAuth('/api/admin/teams').catch(() => null),
       ]);
@@ -177,21 +187,43 @@ export const Employees: React.FC = () => {
       }
 
       if (!loadedUsers && retryCount === 0) {
-        setTimeout(() => fetchEmployeesData(1), 1200);
+        setTimeout(() => fetchEmployeesData(1, silent), 1200);
       }
     } catch (err) {
       console.error('Error fetching employee list', err);
       if (retryCount === 0) {
-        setTimeout(() => fetchEmployeesData(1), 1200);
+        setTimeout(() => fetchEmployeesData(1, silent), 1200);
       }
     } finally {
-      setIsLoading(false);
+      if (!silent) {
+        setIsLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     fetchEmployeesData();
   }, []);
+
+  useEffect(() => {
+    if (!socket) return;
+    const handleEmployeesUpdated = (payload: { type?: string; userId?: string; name?: string; email?: string }) => {
+      if (payload?.type === 'deleted' && payload.userId) {
+        setEmployees((prev) => prev.filter((e) => e.id !== payload.userId));
+        if (!selfDeletedIdsRef.current.has(payload.userId)) {
+          setDeletedNotice({
+            name: payload.name || 'Employee',
+            email: payload.email || '',
+          });
+        }
+      }
+      fetchEmployeesData(0, true);
+    };
+    socket.on('employees_updated', handleEmployeesUpdated);
+    return () => {
+      socket.off('employees_updated', handleEmployeesUpdated);
+    };
+  }, [socket]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -229,7 +261,7 @@ export const Employees: React.FC = () => {
       if (roles.length > 0) setRoleId(roles[0].id);
       setTeamId('');
 
-      fetchEmployeesData();
+      fetchEmployeesData(0, true);
     } catch (err: any) {
       toast.error(err.message || 'Failed to create user');
     }
@@ -272,7 +304,7 @@ export const Employees: React.FC = () => {
       setLastName('');
       setTeamId('');
 
-      fetchEmployeesData();
+      fetchEmployeesData(0, true);
     } catch (err: any) {
       toast.error(err.message || 'Failed to update user');
     }
@@ -302,7 +334,7 @@ export const Employees: React.FC = () => {
       setIsPasswordOpen(false);
       setNewPassword('');
       setActiveEmp(null);
-      fetchEmployeesData();
+      fetchEmployeesData(0, true);
     } catch (err: any) {
       toast.error(err.message || 'Failed to reset password');
     }
@@ -320,27 +352,43 @@ export const Employees: React.FC = () => {
       if (!res.ok) throw new Error(data.message || 'Status toggle failed');
 
       toast.success(`User is now ${!emp.isActive ? 'active' : 'disabled'}`);
-      fetchEmployeesData();
+      setEmployees((prev) =>
+        prev.map((e) => (e.id === emp.id ? { ...e, isActive: !emp.isActive, isPendingApproval: false } : e))
+      );
+      fetchEmployeesData(0, true);
     } catch (err: any) {
       toast.error(err.message || 'Failed to update status');
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!window.confirm('Are you sure you want to delete this employee? This will purge all associated activity logs permanently.')) return;
+  const confirmDelete = async () => {
+    if (!deleteTarget || isDeleting) return;
+    const target = deleteTarget;
+    const fullName = `${target.firstName} ${target.lastName}`.trim();
+    setIsDeleting(true);
+    selfDeletedIdsRef.current.add(target.id);
 
     try {
-      const res = await fetchWithAuth(`/api/admin/users/${id}`, {
+      const res = await fetchWithAuth(`/api/admin/users/${target.id}`, {
         method: 'DELETE',
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || 'Deletion failed');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && res.status !== 404) {
+        throw new Error(data.message || 'Deletion failed');
+      }
 
-      toast.success('Employee deleted successfully.');
-      fetchEmployeesData();
+      // Immediately update UI list so the deleted employee vanishes right away
+      setEmployees((prev) => prev.filter((e) => e.id !== target.id));
+      setDeleteTarget(null);
+      setDeletedNotice({ name: fullName, email: target.email });
+      toast.success(`${fullName} deleted successfully.`);
+      fetchEmployeesData(0, true);
     } catch (err: any) {
+      selfDeletedIdsRef.current.delete(target.id);
       toast.error(err.message || 'Failed to delete user');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -365,6 +413,8 @@ export const Employees: React.FC = () => {
     }
   };
 
+  const pendingApprovals = employees.filter((emp) => emp.isPendingApproval);
+
   const filteredEmployees = employees.filter((emp) =>
     `${emp.firstName} ${emp.lastName} ${emp.email}`
       .toLowerCase()
@@ -372,24 +422,69 @@ export const Employees: React.FC = () => {
   );
 
   return (
-    <div className="space-y-8 p-1 sm:p-4">
+    <div className="space-y-6 sm:space-y-8 p-1 sm:p-4">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+      <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-4">
         <div>
-          <h1 className="text-3xl font-extrabold tracking-tight text-gray-900 dark:text-white font-sans">
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-gray-900 dark:text-white font-sans">
             Employees Management
           </h1>
-          <p className="text-gray-500 dark:text-zinc-400 mt-1">
+          <p className="text-sm sm:text-base text-gray-500 dark:text-zinc-400 mt-1">
             Administrate user accounts, team structures, security keys and permissions.
           </p>
         </div>
         <button
           onClick={() => setIsCreateOpen(true)}
-          className="flex items-center gap-2 py-3 px-6 rounded-2xl bg-desktime-green hover:bg-desktime-darkGreen text-white font-bold text-sm shadow-md transition-all cursor-pointer"
+          className="flex items-center justify-center gap-2 py-3 px-6 rounded-2xl bg-desktime-green hover:bg-desktime-darkGreen text-white font-bold text-sm shadow-md transition-all cursor-pointer w-full sm:w-auto shrink-0"
         >
           <UserPlus className="w-4 h-4" /> Add Employee
         </button>
       </div>
+
+      {/* Pending Self-Signup Approvals */}
+      {pendingApprovals.length > 0 && (
+        <div className="bg-amber-50/80 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/40 rounded-3xl p-5 shadow-md space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Clock className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+              <h2 className="text-base font-bold text-amber-900 dark:text-amber-200">
+                Pending Self-Signup Approvals ({pendingApprovals.length})
+              </h2>
+            </div>
+            <span className="text-xs text-amber-700 dark:text-amber-400">
+              External email signups verified via OTP
+            </span>
+          </div>
+          <div className="divide-y divide-amber-200/70 dark:divide-amber-800/30 bg-white/80 dark:bg-zinc-900/70 rounded-2xl px-4">
+            {pendingApprovals.map((emp) => (
+              <div key={emp.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="font-bold text-sm text-gray-900 dark:text-white">
+                    {emp.firstName} {emp.lastName}
+                  </p>
+                  <p className="text-xs text-gray-500 dark:text-zinc-400">
+                    {emp.email} • Requested {new Date(emp.createdAt).toLocaleString()}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => toggleStatus(emp)}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-desktime-green hover:bg-desktime-darkGreen text-white text-xs font-bold transition-all cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" /> Approve
+                  </button>
+                  <button
+                    onClick={() => setDeleteTarget(emp)}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-200 dark:border-rose-800/40 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-bold transition-all cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" /> Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Search Filter Panel */}
       <div className="bg-white dark:bg-zinc-900 rounded-3xl p-4 shadow-xl border border-gray-100 dark:border-zinc-800">
@@ -405,236 +500,363 @@ export const Employees: React.FC = () => {
         </div>
       </div>
 
-      {/* Grid Container */}
+      {/* Grid / Responsive Roster Container */}
       <div className="bg-white dark:bg-zinc-900 rounded-3xl shadow-xl border border-gray-100 dark:border-zinc-800 overflow-hidden">
-        <div className="overflow-x-auto">
-          {isLoading ? (
-            <div className="flex items-center justify-center py-20 text-gray-500">
-              <span className="font-semibold text-sm">Loading employees roster...</span>
-            </div>
-          ) : (
-            <table className="w-full text-sm text-left text-gray-500 dark:text-zinc-400">
-              <thead className="text-xs text-gray-400 uppercase bg-gray-50/50 dark:bg-zinc-900/50">
-                <tr>
-                  <th scope="col" className="px-6 py-4">Employee</th>
-                  <th scope="col" className="px-6 py-4">Role</th>
-                  <th scope="col" className="px-6 py-4">Department / Team</th>
-                  <th scope="col" className="px-6 py-4">Desktop App</th>
-                  <th scope="col" className="px-6 py-4">Status</th>
-                  <th scope="col" className="px-6 py-4">Joined Date</th>
-                  <th scope="col" className="px-6 py-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
-                {filteredEmployees.map((emp) => (
-                  <tr key={emp.id} className="hover:bg-gray-50 dark:hover:bg-zinc-800/20 transition-colors">
-                    <td className="px-6 py-4 font-semibold text-gray-900 dark:text-zinc-100 flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-full bg-desktime-green text-white flex items-center justify-center font-bold text-xs uppercase flex-shrink-0">
+        {isLoading ? (
+          <div className="flex items-center justify-center py-20 text-gray-500">
+            <span className="font-semibold text-sm">Loading employees roster...</span>
+          </div>
+        ) : (
+          <>
+            {/* Mobile & Compact Card Layout */}
+            <div className="md:hidden divide-y divide-gray-100 dark:divide-zinc-800">
+              {filteredEmployees.map((emp) => (
+                <div key={emp.id} className="p-4 space-y-3 hover:bg-gray-50/70 dark:hover:bg-zinc-800/20 transition-colors">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-full bg-desktime-green text-white flex items-center justify-center font-bold text-xs uppercase flex-shrink-0">
                         {emp.firstName[0]}
                         {emp.lastName[0]}
                       </div>
-                      <div className="truncate">
-                        <div className="flex items-center gap-2">
-                          <p>{emp.firstName} {emp.lastName}</p>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="font-semibold text-sm text-gray-900 dark:text-zinc-100 truncate">
+                            {emp.firstName} {emp.lastName}
+                          </p>
                           {emp.mustChangePassword && (
-                            <span
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-900/40"
-                              title="Employee must change password upon next login"
-                            >
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-900/40">
                               <ShieldAlert className="w-3 h-3" />
                               Setup Pending
                             </span>
                           )}
                         </div>
-                        <p className="text-xs font-normal text-gray-400">{emp.email}</p>
+                        <p className="text-xs text-gray-400 truncate">{emp.email}</p>
                       </div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                        emp.role === 'ADMIN'
-                          ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/20 dark:text-rose-400'
-                          : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400'
-                      }`}>
-                        <Shield className="w-3.5 h-3.5" />
-                        {emp.role}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 font-medium text-gray-700 dark:text-zinc-300">
-                      {emp.team ? emp.team.name : 'No Team'}
-                    </td>
-                    <td className="px-6 py-4">
-                      {emp.compliance ? (
-                        <div className="flex flex-col gap-0.5">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {emp.compliance.severity === 'danger' && (
-                              <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-500/20">
-                                <ShieldAlert className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
-                                {emp.compliance.label}
-                              </span>
-                            )}
-                            {emp.compliance.severity === 'warning' && (
-                              <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400 border border-amber-500/20">
-                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                                {emp.compliance.label}
-                              </span>
-                            )}
-                            {emp.compliance.severity === 'success' && (
-                              <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-500/20">
-                                <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                                {emp.compliance.label}
-                              </span>
-                            )}
-                            {emp.compliance.severity === 'neutral' && (
-                              <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300">
-                                <Laptop className="w-3.5 h-3.5 text-gray-500 dark:text-zinc-400" />
-                                {emp.compliance.label}
-                              </span>
-                            )}
-                          </div>
-                          <span className="text-[10px] text-gray-400 dark:text-zinc-500 truncate max-w-[180px]">
-                            {emp.compliance.detail}
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="text-xs text-gray-400">Offline</span>
-                      )}
-                    </td>
-                    <td className="px-6 py-4">
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         onClick={() => toggleStatus(emp)}
                         className="text-gray-400 hover:text-desktime-green transition-all cursor-pointer"
-                        title={emp.isActive ? 'Disable User' : 'Enable User'}
+                        title={emp.isActive ? 'Disable User' : emp.isPendingApproval ? 'Approve Pending User' : 'Enable User'}
                       >
                         {emp.isActive ? (
-                          <ToggleRight className="w-9 h-6 text-desktime-green" />
+                          <ToggleRight className="w-8 h-6 text-desktime-green" />
                         ) : (
-                          <ToggleLeft className="w-9 h-6 text-gray-300" />
+                          <ToggleLeft className="w-8 h-6 text-gray-300" />
                         )}
                       </button>
-                    </td>
-                    <td className="px-6 py-4 text-xs font-medium">
-                      {new Date(emp.createdAt).toLocaleDateString()}
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <div className="flex items-center justify-end gap-1 relative">
-                        <button
-                          onClick={() => handleEditOpen(emp)}
-                          className="p-2 text-gray-400 hover:text-blue-500 rounded-lg hover:bg-gray-100 dark:hover:bg-zinc-800 transition-all cursor-pointer"
-                          title="Edit Details"
-                        >
-                          <Edit2 className="w-4 h-4" />
-                        </button>
+                    </div>
+                  </div>
 
-                        <div className="relative">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold ${
+                      emp.role === 'ADMIN'
+                        ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/20 dark:text-rose-400'
+                        : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400'
+                    }`}>
+                      <Shield className="w-3 h-3" />
+                      {emp.role}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-zinc-300 font-medium">
+                      {emp.team ? emp.team.name : 'No Team'}
+                    </span>
+                    {emp.compliance && (
+                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold ${
+                        emp.compliance.severity === 'danger'
+                          ? 'bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400'
+                          : emp.compliance.severity === 'warning'
+                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400'
+                          : emp.compliance.severity === 'success'
+                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
+                          : 'bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300'
+                      }`}>
+                        {emp.compliance.label}
+                      </span>
+                    )}
+                    {emp.isPendingApproval && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                        Pending
+                      </span>
+                    )}
+                    <span className="text-[11px] text-gray-400 ml-auto">
+                      Joined {new Date(emp.createdAt).toLocaleDateString()}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      onClick={() => handleEditOpen(emp)}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-zinc-200 hover:bg-gray-200 dark:hover:bg-zinc-700 text-xs font-semibold cursor-pointer"
+                    >
+                      <Edit2 className="w-3.5 h-3.5 text-blue-500" /> Edit
+                    </button>
+                    <button
+                      onClick={() => {
+                        setSelectedEmpForScreenshots(emp);
+                        setIsScreenshotsOpen(true);
+                      }}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-zinc-200 hover:bg-gray-200 dark:hover:bg-zinc-700 text-xs font-semibold cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-desktime-green" /> Screenshots
+                    </button>
+                    <button
+                      onClick={() => {
+                        setActiveEmp(emp);
+                        setIsPasswordOpen(true);
+                      }}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-zinc-200 hover:bg-gray-200 dark:hover:bg-zinc-700 text-xs font-semibold cursor-pointer"
+                    >
+                      <Key className="w-3.5 h-3.5 text-amber-500" /> Reset
+                    </button>
+                    <button
+                      onClick={() => setDeleteTarget(emp)}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/50 text-xs font-semibold cursor-pointer ml-auto"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {filteredEmployees.length === 0 && (
+                <div className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500 text-sm">
+                  No employees match your search query.
+                </div>
+              )}
+            </div>
+
+            {/* Desktop Table Layout */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-sm text-left text-gray-500 dark:text-zinc-400">
+                <thead className="text-xs text-gray-400 uppercase bg-gray-50/50 dark:bg-zinc-900/50">
+                  <tr>
+                    <th scope="col" className="px-4 lg:px-6 py-4">Employee</th>
+                    <th scope="col" className="px-4 lg:px-6 py-4">Role</th>
+                    <th scope="col" className="px-4 lg:px-6 py-4">Department / Team</th>
+                    <th scope="col" className="px-4 lg:px-6 py-4">Desktop App</th>
+                    <th scope="col" className="px-4 lg:px-6 py-4">Status</th>
+                    <th scope="col" className="px-4 lg:px-6 py-4">Joined Date</th>
+                    <th scope="col" className="px-4 lg:px-6 py-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
+                  {filteredEmployees.map((emp) => (
+                    <tr key={emp.id} className="hover:bg-gray-50 dark:hover:bg-zinc-800/20 transition-colors">
+                      <td className="px-4 lg:px-6 py-4 font-semibold text-gray-900 dark:text-zinc-100 flex items-center gap-3">
+                        <div className="w-8 h-8 rounded-full bg-desktime-green text-white flex items-center justify-center font-bold text-xs uppercase flex-shrink-0">
+                          {emp.firstName[0]}
+                          {emp.lastName[0]}
+                        </div>
+                        <div className="truncate max-w-[200px] lg:max-w-[260px]">
+                          <div className="flex items-center gap-2">
+                            <p className="truncate">{emp.firstName} {emp.lastName}</p>
+                            {emp.mustChangePassword && (
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-900/40 shrink-0"
+                                title="Employee must change password upon next login"
+                              >
+                                <ShieldAlert className="w-3 h-3" />
+                                Setup Pending
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-normal text-gray-400 truncate">{emp.email}</p>
+                        </div>
+                      </td>
+                      <td className="px-4 lg:px-6 py-4">
+                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                          emp.role === 'ADMIN'
+                            ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/20 dark:text-rose-400'
+                            : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400'
+                        }`}>
+                          <Shield className="w-3.5 h-3.5" />
+                          {emp.role}
+                        </span>
+                      </td>
+                      <td className="px-4 lg:px-6 py-4 font-medium text-gray-700 dark:text-zinc-300">
+                        {emp.team ? emp.team.name : 'No Team'}
+                      </td>
+                      <td className="px-4 lg:px-6 py-4">
+                        {emp.compliance ? (
+                          <div className="flex flex-col gap-0.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {emp.compliance.severity === 'danger' && (
+                                <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-500/20">
+                                  <ShieldAlert className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                                  {emp.compliance.label}
+                                </span>
+                              )}
+                              {emp.compliance.severity === 'warning' && (
+                                <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400 border border-amber-500/20">
+                                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                                  {emp.compliance.label}
+                                </span>
+                              )}
+                              {emp.compliance.severity === 'success' && (
+                                <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-500/20">
+                                  <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                                  {emp.compliance.label}
+                                </span>
+                              )}
+                              {emp.compliance.severity === 'neutral' && (
+                                <span className="inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300">
+                                  <Laptop className="w-3.5 h-3.5 text-gray-500 dark:text-zinc-400" />
+                                  {emp.compliance.label}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-gray-400 dark:text-zinc-500 truncate max-w-[180px]">
+                              {emp.compliance.detail}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-gray-400">Offline</span>
+                        )}
+                      </td>
+                      <td className="px-4 lg:px-6 py-4">
+                        <div className="flex items-center gap-2">
                           <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setOpenMenuId(openMenuId === emp.id ? null : emp.id);
-                            }}
-                            className={`p-2 rounded-lg transition-all cursor-pointer ${
-                              openMenuId === emp.id
-                                ? 'bg-gray-100 text-gray-900 dark:bg-zinc-800 dark:text-white'
-                                : 'text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:bg-zinc-800'
-                            }`}
-                            title="More Actions"
+                            onClick={() => toggleStatus(emp)}
+                            className="text-gray-400 hover:text-desktime-green transition-all cursor-pointer"
+                            title={emp.isActive ? 'Disable User' : emp.isPendingApproval ? 'Approve Pending User' : 'Enable User'}
                           >
-                            <MoreVertical className="w-4 h-4" />
+                            {emp.isActive ? (
+                              <ToggleRight className="w-9 h-6 text-desktime-green" />
+                            ) : (
+                              <ToggleLeft className="w-9 h-6 text-gray-300" />
+                            )}
                           </button>
-
-                          {openMenuId === emp.id && (
-                            <>
-                              <div
-                                className="fixed inset-0 z-30"
-                                onClick={() => setOpenMenuId(null)}
-                              />
-                              <div className="absolute right-0 top-full mt-1 w-52 bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-zinc-800 py-1.5 z-40 text-left">
-                                <button
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    setSelectedEmpForScreenshots(emp);
-                                    setIsScreenshotsOpen(true);
-                                  }}
-                                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-semibold text-gray-700 dark:text-zinc-200 hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                                >
-                                  <Camera className="w-4 h-4 text-desktime-green" />
-                                  <span>View Screenshots</span>
-                                </button>
-
-                                <button
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    toggleScreenshots(emp);
-                                  }}
-                                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-gray-700 dark:text-zinc-200 hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                                >
-                                  <div className="flex items-center gap-2.5">
-                                    {emp.screenshotsEnabled !== false ? (
-                                      <Camera className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                                    ) : (
-                                      <CameraOff className="w-4 h-4 text-gray-400" />
-                                    )}
-                                    <span>Screenshots</span>
-                                  </div>
-                                  <span
-                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                      emp.screenshotsEnabled !== false
-                                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                                        : 'bg-gray-100 text-gray-500 dark:bg-zinc-800 dark:text-zinc-400'
-                                    }`}
-                                  >
-                                    {emp.screenshotsEnabled !== false ? 'ON' : 'OFF'}
-                                  </span>
-                                </button>
-
-                                <button
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    setActiveEmp(emp);
-                                    setIsPasswordOpen(true);
-                                  }}
-                                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-semibold text-gray-700 dark:text-zinc-200 hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                                >
-                                  <Key className="w-4 h-4 text-amber-500" />
-                                  <span>Reset Password</span>
-                                </button>
-
-                                <div className="h-px bg-gray-100 dark:bg-zinc-800 my-1" />
-
-                                <button
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    handleDelete(emp.id);
-                                  }}
-                                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                  <span>Delete Employee</span>
-                                </button>
-                              </div>
-                            </>
+                          {emp.isPendingApproval && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                              Pending
+                            </span>
                           )}
                         </div>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-                {filteredEmployees.length === 0 && (
-                  <tr>
-                    <td colSpan={7} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
-                      No employees match your search query.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          )}
-        </div>
+                      </td>
+                      <td className="px-4 lg:px-6 py-4 text-xs font-medium">
+                        {new Date(emp.createdAt).toLocaleDateString()}
+                      </td>
+                      <td className="px-4 lg:px-6 py-4 text-right">
+                        <div className="flex items-center justify-end gap-1 relative">
+                          <button
+                            onClick={() => handleEditOpen(emp)}
+                            className="p-2 text-gray-400 hover:text-blue-500 rounded-lg hover:bg-gray-100 dark:hover:bg-zinc-800 transition-all cursor-pointer"
+                            title="Edit Details"
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
+
+                          <div className="relative">
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpenMenuId(openMenuId === emp.id ? null : emp.id);
+                              }}
+                              className={`p-2 rounded-lg transition-all cursor-pointer ${
+                                openMenuId === emp.id
+                                  ? 'bg-gray-100 text-gray-900 dark:bg-zinc-800 dark:text-white'
+                                  : 'text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:bg-zinc-800'
+                              }`}
+                              title="More Actions"
+                            >
+                              <MoreVertical className="w-4 h-4" />
+                            </button>
+
+                            {openMenuId === emp.id && (
+                              <>
+                                <div
+                                  className="fixed inset-0 z-30"
+                                  onClick={() => setOpenMenuId(null)}
+                                />
+                                <div className="absolute right-0 top-full mt-1 w-52 bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-zinc-800 py-1.5 z-40 text-left">
+                                  <button
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      setSelectedEmpForScreenshots(emp);
+                                      setIsScreenshotsOpen(true);
+                                    }}
+                                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-semibold text-gray-700 dark:text-zinc-200 hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                                  >
+                                    <Camera className="w-4 h-4 text-desktime-green" />
+                                    <span>View Screenshots</span>
+                                  </button>
+
+                                  <button
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      toggleScreenshots(emp);
+                                    }}
+                                    className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-gray-700 dark:text-zinc-200 hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                                  >
+                                    <div className="flex items-center gap-2.5">
+                                      {emp.screenshotsEnabled !== false ? (
+                                        <Camera className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                                      ) : (
+                                        <CameraOff className="w-4 h-4 text-gray-400" />
+                                      )}
+                                      <span>Screenshots</span>
+                                    </div>
+                                    <span
+                                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                        emp.screenshotsEnabled !== false
+                                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                          : 'bg-gray-100 text-gray-500 dark:bg-zinc-800 dark:text-zinc-400'
+                                      }`}
+                                    >
+                                      {emp.screenshotsEnabled !== false ? 'ON' : 'OFF'}
+                                    </span>
+                                  </button>
+
+                                  <button
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      setActiveEmp(emp);
+                                      setIsPasswordOpen(true);
+                                    }}
+                                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-semibold text-gray-700 dark:text-zinc-200 hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                                  >
+                                    <Key className="w-4 h-4 text-amber-500" />
+                                    <span>Reset Password</span>
+                                  </button>
+
+                                  <div className="h-px bg-gray-100 dark:bg-zinc-800 my-1" />
+
+                                  <button
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      setDeleteTarget(emp);
+                                    }}
+                                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                    <span>Delete Employee</span>
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredEmployees.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="px-6 py-12 text-center text-gray-400 dark:text-zinc-500">
+                        No employees match your search query.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
       </div>
 
       {/* CREATE MODAL */}
       {isCreateOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-2xl border border-gray-100 dark:border-zinc-800">
+          <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-3xl p-5 sm:p-6 shadow-2xl border border-gray-100 dark:border-zinc-800 max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center mb-6">
               <h3 className="text-xl font-bold text-gray-900 dark:text-white">Add New Employee</h3>
               <button
@@ -646,7 +868,7 @@ export const Employees: React.FC = () => {
             </div>
 
             <form onSubmit={handleCreate} className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-gray-400 dark:text-zinc-500 uppercase mb-2">First Name</label>
                   <input
@@ -755,7 +977,7 @@ export const Employees: React.FC = () => {
       {/* EDIT MODAL */}
       {isEditOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-2xl border border-gray-100 dark:border-zinc-800">
+          <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-3xl p-5 sm:p-6 shadow-2xl border border-gray-100 dark:border-zinc-800 max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center mb-6">
               <h3 className="text-xl font-bold text-gray-900 dark:text-white">Edit Employee Details</h3>
               <button
@@ -770,7 +992,7 @@ export const Employees: React.FC = () => {
             </div>
 
             <form onSubmit={handleUpdate} className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-gray-400 dark:text-zinc-500 uppercase mb-2">First Name</label>
                   <input
@@ -988,6 +1210,96 @@ export const Employees: React.FC = () => {
                 Done
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE CONFIRMATION POPUP (IN-TAB) */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-2xl border border-gray-100 dark:border-zinc-800 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 mb-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center flex-shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-gray-900 dark:text-white">Delete Employee?</h3>
+                  <p className="text-xs text-gray-500 dark:text-zinc-400">
+                    {deleteTarget.firstName} {deleteTarget.lastName} ({deleteTarget.email})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeleteTarget(null)}
+                className="p-1.5 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded-lg text-gray-400 cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 rounded-xl p-3.5 mb-5 text-xs text-rose-800 dark:text-rose-300 leading-relaxed">
+              This will permanently remove <b>{deleteTarget.firstName} {deleteTarget.lastName}</b> and purge all associated attendance logs, time entries, activity logs, and screenshots.
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row gap-2.5 sm:justify-end">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeleteTarget(null)}
+                className="py-2.5 px-4 rounded-xl border border-gray-200 dark:border-zinc-800 font-bold text-sm text-gray-600 dark:text-zinc-300 hover:bg-gray-50 dark:hover:bg-zinc-800 cursor-pointer disabled:opacity-50 w-full sm:w-auto"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={confirmDelete}
+                className="py-2.5 px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm cursor-pointer shadow-md flex items-center justify-center gap-2 disabled:opacity-60 w-full sm:w-auto"
+              >
+                {isDeleting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Deleting...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-4 h-4" />
+                    Delete Employee
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* EMPLOYEE DELETED IN-TAB POPUP */}
+      {deletedNotice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+          <div className="w-full max-w-sm bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-2xl border border-gray-100 dark:border-zinc-800">
+            <div className="flex items-center gap-3 mb-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-desktime-green flex items-center justify-center flex-shrink-0">
+                <CheckCircle2 className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-gray-900 dark:text-white">Employee Deleted</h3>
+                <p className="text-xs text-gray-400">Updated live in this workspace</p>
+              </div>
+            </div>
+            <p className="text-sm text-gray-600 dark:text-zinc-300 mb-5">
+              <b>{deletedNotice.name}</b>
+              {deletedNotice.email ? ` (${deletedNotice.email})` : ''} has been permanently deleted from the employees list.
+            </p>
+            <button
+              type="button"
+              onClick={() => setDeletedNotice(null)}
+              className="w-full py-2.5 px-5 rounded-xl bg-desktime-green hover:bg-desktime-darkGreen text-white font-bold text-sm cursor-pointer shadow-md transition"
+            >
+              OK
+            </button>
           </div>
         </div>
       )}
