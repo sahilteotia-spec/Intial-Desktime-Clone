@@ -8,7 +8,7 @@ import redis from '../config/redis';
 import { EmailService } from '../services/email.service';
 import { resolveAutonomousCategory } from '../services/productivityDictionary';
 import { BannerService, getLatestDesktopVersion } from '../services/banner.service';
-import { calculateMetricsFromRecords, getUserDailyDesktimeSummary } from '../services/desktimeMetrics.service';
+import { calculateMetricsFromRecords, getUserDailyDesktimeSummary, getUserWeeklyDesktimeSummary } from '../services/desktimeMetrics.service';
 import fs from 'fs';
 
 const trackSchema = z.object({
@@ -125,22 +125,50 @@ export class TimeController {
       const userId = req.user!.userId;
       const body = logActivitiesSchema.parse(req.body);
 
-      // Try to associate with user's current running active time entry
+      const now = new Date();
+      const today = new Date(now);
+      today.setHours(0, 0, 0, 0);
+
+      // Auto-close any orphaned unclosed entries from previous days so today's logs start a fresh entry
+      await prisma.timeEntry.updateMany({
+        where: {
+          userId,
+          startTime: { lt: today },
+          endTime: null,
+        },
+        data: {
+          endTime: new Date(today.getTime() - 1000),
+        },
+      });
+
+      // Try to associate with user's current running active time entry for today
       let activeEntry = await prisma.timeEntry.findFirst({
-        where: { userId, endTime: null },
+        where: { userId, startTime: { gte: today }, endTime: null },
       });
 
       // Self-Healing Attendance: If employee is actively submitting logs but no active TimeEntry exists
       // (e.g. laptop lid was closed, Wi-Fi dropped, or server closed previous entry), auto-create a new running TimeEntry!
       if (!activeEntry) {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-
         let attendance = await prisma.attendance.findUnique({
           where: { userId_date: { userId, date: today } },
         });
 
-        const firstLogTime = body.logs[0]?.timestamp ? new Date(body.logs[0].timestamp) : new Date();
+        // Guard: ignore stale offline logs or drifted client clocks that would rewind before today's last entry
+        const maxAllowedTime = new Date(now.getTime() + 5 * 60 * 1000);
+        const latestTodayEntry = await prisma.timeEntry.findFirst({
+          where: { userId, startTime: { gte: today } },
+          orderBy: [{ endTime: 'desc' }, { startTime: 'desc' }],
+          select: { startTime: true, endTime: true },
+        });
+        const latestBoundaryMs = latestTodayEntry
+          ? new Date(latestTodayEntry.endTime || latestTodayEntry.startTime).getTime()
+          : today.getTime();
+        const driftFloorMs = Math.max(today.getTime(), latestBoundaryMs, now.getTime() - 2 * 60 * 1000);
+        const validTodayLogTimes = body.logs
+          .map((l) => new Date(l.timestamp))
+          .filter((d) => !Number.isNaN(d.getTime()) && d.getTime() >= driftFloorMs && d <= maxAllowedTime)
+          .sort((a, b) => a.getTime() - b.getTime());
+        const firstLogTime = validTodayLogTimes[0] || new Date(Math.max(now.getTime(), latestBoundaryMs));
 
         if (!attendance) {
           attendance = await prisma.attendance.create({
@@ -477,6 +505,27 @@ export class TimeController {
       }
 
       const summary = await getUserDailyDesktimeSummary(requestedUserId, dateStr);
+      if (!summary) {
+        throw new AppError('User not found', 404);
+      }
+
+      res.status(200).json({ status: 'success', summary });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async getWeeklySummary(req: Request, res: Response, next: NextFunction) {
+    try {
+      const requestedUserId = typeof req.query.userId === 'string' && req.query.userId ? req.query.userId : req.user!.userId;
+      const dateStr = typeof req.query.date === 'string' && req.query.date ? req.query.date : undefined;
+
+      // Only Admins can query another employee's weekly metrics breakdown
+      if (requestedUserId !== req.user!.userId && req.user!.role !== 'ADMIN') {
+        throw new AppError('Access denied to view another user summary', 403);
+      }
+
+      const summary = await getUserWeeklyDesktimeSummary(requestedUserId, dateStr);
       if (!summary) {
         throw new AppError('User not found', 404);
       }

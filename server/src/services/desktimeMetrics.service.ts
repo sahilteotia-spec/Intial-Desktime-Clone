@@ -1,5 +1,38 @@
 import prisma from '../config/db';
-import { resolveAutonomousCategory } from './productivityDictionary';
+import { reconcileActiveCategorySeconds, resolveAutonomousCategory } from './productivityDictionary';
+
+export interface TimeSpan {
+  startMs: number;
+  endMs: number;
+}
+
+/**
+ * Merge overlapping time spans so concurrent devices or drifted timestamps never double-count work hours.
+ */
+export function mergeTimeIntervals(spans: TimeSpan[]): TimeSpan[] {
+  const valid = spans
+    .filter((s) => Number.isFinite(s.startMs) && Number.isFinite(s.endMs) && s.endMs > s.startMs)
+    .sort((a, b) => a.startMs - b.startMs);
+
+  if (valid.length === 0) return [];
+
+  const merged: TimeSpan[] = [{ startMs: valid[0].startMs, endMs: valid[0].endMs }];
+  for (let i = 1; i < valid.length; i++) {
+    const last = merged[merged.length - 1];
+    if (valid[i].startMs <= last.endMs) {
+      last.endMs = Math.max(last.endMs, valid[i].endMs);
+    } else {
+      merged.push({ startMs: valid[i].startMs, endMs: valid[i].endMs });
+    }
+  }
+  return merged;
+}
+
+export function sumMergedIntervalsSeconds(spans: TimeSpan[]): number {
+  const merged = mergeTimeIntervals(spans);
+  const totalMs = merged.reduce((sum, s) => sum + (s.endMs - s.startMs), 0);
+  return Math.max(0, Math.floor(totalMs / 1000));
+}
 
 export interface ProductivityBarSegment {
   slotStartIso: string;
@@ -101,6 +134,12 @@ export function calculateMetricsFromRecords(params: {
   let passiveSeconds = 0;
   let manualActiveSeconds = 0;
 
+  const activeSpans: TimeSpan[] = [];
+  const idleSpans: TimeSpan[] = [];
+  const projectSpans: TimeSpan[] = [];
+  const coreActiveSpans: TimeSpan[] = [];
+  const manualSpans: TimeSpan[] = [];
+
   let earliestStart: Date | null = attendance?.clockIn ? new Date(attendance.clockIn) : null;
   let latestEnd: Date | null = attendance?.clockOut ? new Date(attendance.clockOut) : null;
 
@@ -128,16 +167,18 @@ export function calculateMetricsFromRecords(params: {
       latestEnd = new Date(endMs);
     }
 
-    const duration = Math.max(0, Math.floor((endMs - start.getTime()) / 1000));
+    const span: TimeSpan = { startMs: start.getTime(), endMs };
+    if (span.endMs <= span.startMs) continue;
+
     if (entry.isIdle) {
-      idleSeconds += duration;
+      idleSpans.push(span);
     } else {
-      desktimeSeconds += duration;
+      activeSpans.push(span);
       if (entry.projectId) {
-        projectsSeconds += duration;
+        projectSpans.push(span);
       }
       if (entry.isManual) {
-        manualActiveSeconds += duration;
+        manualSpans.push(span);
       }
 
       const entryDay = start.getDay();
@@ -150,12 +191,17 @@ export function calculateMetricsFromRecords(params: {
           : startHour >= workStart || startHour < workEnd);
 
       if (isCore) {
-        coreSeconds += duration;
-      } else {
-        passiveSeconds += duration;
+        coreActiveSpans.push(span);
       }
     }
   }
+
+  desktimeSeconds = sumMergedIntervalsSeconds(activeSpans);
+  idleSeconds = sumMergedIntervalsSeconds(idleSpans);
+  projectsSeconds = Math.min(desktimeSeconds, sumMergedIntervalsSeconds(projectSpans));
+  coreSeconds = Math.min(desktimeSeconds, sumMergedIntervalsSeconds(coreActiveSpans));
+  passiveSeconds = Math.max(0, desktimeSeconds - coreSeconds);
+  manualActiveSeconds = Math.min(desktimeSeconds, sumMergedIntervalsSeconds(manualSpans));
 
   let rawProdSec = 0;
   let rawUnprodSec = 0;
@@ -225,21 +271,11 @@ export function calculateMetricsFromRecords(params: {
     }
   }
 
-  // Account for any manual/reconciled active entries that don't have per-10s ActivityLogs
-  const loggedNonIdleTotal = rawProdSec + rawUnprodSec + rawNeutralSec;
-  if (manualActiveSeconds > 0 && desktimeSeconds > loggedNonIdleTotal) {
-    rawProdSec += Math.min(manualActiveSeconds, desktimeSeconds - loggedNonIdleTotal);
-  }
-
-  // Bound category totals cleanly within active desktimeSeconds
-  let productiveSeconds = Math.min(desktimeSeconds, rawProdSec);
-  const unproductiveSeconds = Math.min(Math.max(0, desktimeSeconds - productiveSeconds), rawUnprodSec);
-  const neutralSeconds = Math.max(0, desktimeSeconds - productiveSeconds - unproductiveSeconds);
-
-  // If employee has active time but zero activity logs (e.g., manual entry only), align gracefully
-  if (desktimeSeconds > 0 && activityLogs.length === 0 && manualActiveSeconds === 0) {
-    productiveSeconds = desktimeSeconds;
-  }
+  // Reconcile category totals proportionally within active desktimeSeconds so tick-jitter never leaks into Neutral
+  const reconciled = reconcileActiveCategorySeconds(desktimeSeconds, rawProdSec, rawUnprodSec, rawNeutralSec);
+  const productiveSeconds = reconciled.productiveSec;
+  const unproductiveSeconds = reconciled.unproductiveSec;
+  const neutralSeconds = reconciled.neutralSec;
 
   const arrivalTime = earliestStart ? earliestStart.toISOString() : null;
   let leftTime: string | null = null;
@@ -259,11 +295,8 @@ export function calculateMetricsFromRecords(params: {
     endBoundaryMs = lastPingDate.getTime();
   }
 
-  const elapsedSpanSeconds =
-    earliestStart && endBoundaryMs ? Math.max(0, Math.floor((endBoundaryMs - earliestStart.getTime()) / 1000)) : 0;
-
-  // Time at work matches DeskTime semantics: span from Arrival -> Left/Now (at least active + idle time)
-  const timeAtWorkSeconds = Math.max(elapsedSpanSeconds, desktimeSeconds + idleSeconds);
+  // Time at work equals total tracked duration (Active + Idle, excluding offline gaps)
+  const timeAtWorkSeconds = desktimeSeconds + idleSeconds;
 
   const productivityPct =
     desktimeSeconds > 0 ? Math.min(100, Number(((productiveSeconds / desktimeSeconds) * 100).toFixed(2))) : 0;
@@ -338,7 +371,7 @@ export function calculateMetricsFromRecords(params: {
   if (includeTimeline) {
     const rawList = Array.from(appTotals.values()).sort((a, b) => b.durationSec - a.durationSec);
     const totalRawAppsSec = rawList.reduce((acc, item) => acc + item.durationSec, 0);
-    const scale = totalRawAppsSec > desktimeSeconds && desktimeSeconds > 0 ? desktimeSeconds / totalRawAppsSec : 1;
+    const scale = totalRawAppsSec > 0 && desktimeSeconds > 0 ? desktimeSeconds / totalRawAppsSec : 1;
     topApps = rawList
       .slice(0, 12)
       .map((item) => ({
@@ -442,4 +475,238 @@ function parseLocalDate(dateStr: string): Date {
   }
   const d = new Date(dateStr);
   return isNaN(d.getTime()) ? new Date() : d;
+}
+
+function formatDateYMD(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export interface WeeklyDayBreakdown {
+  date: string;
+  dayLabel: string;
+  isToday: boolean;
+  isFuture: boolean;
+  isWeekend: boolean;
+  productiveSeconds: number;
+  unproductiveSeconds: number;
+  neutralSeconds: number;
+  idleSeconds: number;
+  desktimeSeconds: number;
+  timeAtWorkSeconds: number;
+  coreSeconds: number;
+  passiveSeconds: number;
+  projectsSeconds: number;
+  arrivalTime: string | null;
+  leftTime: string | null;
+  effectivenessPct: number;
+  productivityPct: number;
+}
+
+export interface WeeklyDesktimeSummary {
+  weekStart: string;
+  weekEnd: string;
+  daysWorked: number;
+  avgWorkSecondsPerDay: number;
+  productiveSeconds: number;
+  unproductiveSeconds: number;
+  neutralSeconds: number;
+  desktimeSeconds: number;
+  timeAtWorkSeconds: number;
+  projectsSeconds: number;
+  idleSeconds: number;
+  coreSeconds: number;
+  passiveSeconds: number;
+  effectivenessPct: number;
+  productivityPct: number;
+  dailyBreakdown: WeeklyDayBreakdown[];
+  topApps: Array<{ appName: string; durationSec: number; category: 'PRODUCTIVE' | 'UNPRODUCTIVE' | 'NEUTRAL' }>;
+}
+
+/**
+ * Fetch and compute Monday–Sunday weekly DeskTime summary for a single user.
+ */
+export async function getUserWeeklyDesktimeSummary(userId: string, anchorDateStr?: string): Promise<WeeklyDesktimeSummary | null> {
+  const anchor = anchorDateStr ? parseLocalDate(anchorDateStr) : new Date();
+  anchor.setHours(0, 0, 0, 0);
+
+  const dayOfWeek = anchor.getDay(); // 0=Sun..6=Sat
+  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+
+  const weekStart = new Date(anchor);
+  weekStart.setDate(anchor.getDate() + diffToMonday);
+  weekStart.setHours(0, 0, 0, 0);
+
+  const weekEnd = new Date(weekStart);
+  weekEnd.setDate(weekStart.getDate() + 6);
+  weekEnd.setHours(23, 59, 59, 999);
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const [userObj, attendances, entries, activityLogs, allRules, settings] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, teamId: true, desktopStatus: true, lastDesktopPing: true },
+    }),
+    prisma.attendance.findMany({
+      where: { userId, date: { gte: weekStart, lte: weekEnd } },
+    }),
+    prisma.timeEntry.findMany({
+      where: { userId, startTime: { gte: weekStart, lte: weekEnd } },
+      orderBy: { startTime: 'asc' },
+    }),
+    prisma.activityLog.findMany({
+      where: { userId, timestamp: { gte: weekStart, lte: weekEnd } },
+      select: {
+        appName: true,
+        windowTitle: true,
+        duration: true,
+        category: true,
+        timestamp: true,
+      },
+      orderBy: { timestamp: 'asc' },
+    }),
+    (prisma as any).teamProductivityRule.findMany(),
+    prisma.settings.findUnique({ where: { id: 'global' } }),
+  ]);
+
+  if (!userObj) return null;
+
+  const workStartHour = settings?.workStartHour || '09:00';
+  const workEndHour = settings?.workEndHour || '20:00';
+
+  const attendanceByDate = new Map<string, { clockIn: Date; clockOut: Date | null }>();
+  for (const a of attendances) {
+    attendanceByDate.set(formatDateYMD(new Date(a.date)), a);
+  }
+
+  const entriesByDate = new Map<string, typeof entries>();
+  for (const e of entries) {
+    const key = formatDateYMD(new Date(e.startTime));
+    const list = entriesByDate.get(key) || [];
+    list.push(e);
+    entriesByDate.set(key, list);
+  }
+
+  const logsByDate = new Map<string, typeof activityLogs>();
+  for (const l of activityLogs) {
+    const key = formatDateYMD(new Date(l.timestamp));
+    const list = logsByDate.get(key) || [];
+    list.push(l);
+    logsByDate.set(key, list);
+  }
+
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const dailyBreakdown: WeeklyDayBreakdown[] = [];
+
+  let productiveSeconds = 0;
+  let unproductiveSeconds = 0;
+  let neutralSeconds = 0;
+  let idleSeconds = 0;
+  let desktimeSeconds = 0;
+  let timeAtWorkSeconds = 0;
+  let coreSeconds = 0;
+  let passiveSeconds = 0;
+  let projectsSeconds = 0;
+  let daysWorked = 0;
+
+  const weeklyAppTotals = new Map<string, { appName: string; durationSec: number; category: 'PRODUCTIVE' | 'UNPRODUCTIVE' | 'NEUTRAL' }>();
+
+  for (let offset = 0; offset < 7; offset++) {
+    const d = new Date(weekStart);
+    d.setDate(weekStart.getDate() + offset);
+    d.setHours(0, 0, 0, 0);
+    const key = formatDateYMD(d);
+    const isToday = d.getTime() === today.getTime();
+    const isFuture = d.getTime() > today.getTime();
+    const dow = d.getDay();
+    const isWeekend = dow === 0 || dow === 6;
+
+    const dayMetrics = calculateMetricsFromRecords({
+      dayStart: d,
+      isToday,
+      userObj,
+      attendance: attendanceByDate.get(key) || null,
+      entries: entriesByDate.get(key) || [],
+      activityLogs: logsByDate.get(key) || [],
+      allRules,
+      workStartHour,
+      workEndHour,
+      includeTimeline: true,
+    });
+
+    productiveSeconds += dayMetrics.productiveSeconds;
+    unproductiveSeconds += dayMetrics.unproductiveSeconds;
+    neutralSeconds += dayMetrics.neutralSeconds;
+    idleSeconds += dayMetrics.idleSeconds;
+    desktimeSeconds += dayMetrics.desktimeSeconds;
+    timeAtWorkSeconds += dayMetrics.timeAtWorkSeconds;
+    coreSeconds += dayMetrics.coreSeconds;
+    passiveSeconds += dayMetrics.passiveSeconds;
+    projectsSeconds += dayMetrics.projectsSeconds;
+
+    if (dayMetrics.timeAtWorkSeconds > 0 || dayMetrics.arrivalTime) {
+      daysWorked += 1;
+    }
+
+    for (const app of dayMetrics.topApps || []) {
+      const existing = weeklyAppTotals.get(app.appName);
+      if (existing) {
+        existing.durationSec += app.durationSec;
+      } else {
+        weeklyAppTotals.set(app.appName, { ...app });
+      }
+    }
+
+    dailyBreakdown.push({
+      date: key,
+      dayLabel: dayNames[dow],
+      isToday,
+      isFuture,
+      isWeekend,
+      productiveSeconds: dayMetrics.productiveSeconds,
+      unproductiveSeconds: dayMetrics.unproductiveSeconds,
+      neutralSeconds: dayMetrics.neutralSeconds,
+      idleSeconds: dayMetrics.idleSeconds,
+      desktimeSeconds: dayMetrics.desktimeSeconds,
+      timeAtWorkSeconds: dayMetrics.timeAtWorkSeconds,
+      coreSeconds: dayMetrics.coreSeconds,
+      passiveSeconds: dayMetrics.passiveSeconds,
+      projectsSeconds: dayMetrics.projectsSeconds,
+      arrivalTime: dayMetrics.arrivalTime,
+      leftTime: dayMetrics.leftTime,
+      effectivenessPct: dayMetrics.effectivenessPct,
+      productivityPct: dayMetrics.productivityPct,
+    });
+  }
+
+  const productivityPct =
+    desktimeSeconds > 0 ? Math.min(100, Number(((productiveSeconds / desktimeSeconds) * 100).toFixed(2))) : 0;
+  const effectivenessPct =
+    timeAtWorkSeconds > 0 ? Math.min(100, Number(((productiveSeconds / timeAtWorkSeconds) * 100).toFixed(2))) : 0;
+  const avgWorkSecondsPerDay = daysWorked > 0 ? Math.round(timeAtWorkSeconds / daysWorked) : 0;
+
+  const topApps = Array.from(weeklyAppTotals.values())
+    .sort((a, b) => b.durationSec - a.durationSec)
+    .slice(0, 12);
+
+  return {
+    weekStart: formatDateYMD(weekStart),
+    weekEnd: formatDateYMD(weekEnd),
+    daysWorked,
+    avgWorkSecondsPerDay,
+    productiveSeconds,
+    unproductiveSeconds,
+    neutralSeconds,
+    desktimeSeconds,
+    timeAtWorkSeconds,
+    projectsSeconds,
+    idleSeconds,
+    coreSeconds,
+    passiveSeconds,
+    effectivenessPct,
+    productivityPct,
+    dailyBreakdown,
+    topApps,
+  };
 }

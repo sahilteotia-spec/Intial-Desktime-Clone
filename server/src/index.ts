@@ -17,9 +17,11 @@ import authRoutes from './routes/auth.routes';
 import timeRoutes from './routes/time.routes';
 import adminRoutes from './routes/admin.routes';
 import reportRoutes from './routes/report.routes';
+import integrationRoutes from './routes/integration.routes';
 
 // Socket Handler
 import { initSocketHandler } from './sockets/tracker.socket';
+import { startWeeklyReportScheduler } from './services/weeklyReportScheduler';
 
 // Database
 import prisma from './config/db';
@@ -72,6 +74,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/time', timeRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/reports', reportRoutes);
+app.use('/api/integrations', integrationRoutes);
 
 // Base route for health check
 app.get('/health', (req, res) => {
@@ -96,6 +99,7 @@ const PORT = process.env.PORT || 5000;
 
 server.listen(PORT, () => {
   console.log(`Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
+  startWeeklyReportScheduler();
 });
 
 // Watchdog: Auto-close stale open TimeEntries when desktop ping stopped > 5 minutes ago

@@ -67,6 +67,7 @@ router.post('/sync', TimeController.syncOfflineData);
 router.post('/screenshots', upload.single('screenshot'), TimeController.uploadScreenshot);
 router.get('/status', TimeController.getStatus);
 router.get('/daily-summary', TimeController.getDailySummary);
+router.get('/weekly-summary', TimeController.getWeeklySummary);
 router.get('/projects', TimeController.getProjects);
 router.post('/report-crash', TimeController.reportCrash);
 

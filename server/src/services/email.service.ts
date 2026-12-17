@@ -159,4 +159,235 @@ export class EmailService {
       }
     }
   }
+
+  /**
+   * Send a 6-digit verification OTP email for self-signup or password reset
+   */
+  static async sendOtpEmail(data: {
+    toEmail: string;
+    recipientName?: string;
+    otp: string;
+    purpose: 'SIGNUP' | 'PASSWORD_RESET';
+  }) {
+    const isSignup = data.purpose === 'SIGNUP';
+    const subject = isSignup
+      ? `${data.otp} is your SR TRACK verification code`
+      : `${data.otp} is your SR TRACK password reset code`;
+
+    const title = isSignup ? 'Verify your email for SR TRACK' : 'Reset your SR TRACK password';
+    const lead = isSignup
+      ? 'Use this 6-digit code to finish creating your Steady Rabbit SR TRACK account:'
+      : 'Use this 6-digit verification code to reset your SR TRACK password:';
+
+    const greeting = data.recipientName ? `Hi ${data.recipientName},` : 'Hello,';
+    const fromAddress = process.env.SMTP_FROM || process.env.SMTP_USER || 'alerts@steadyrabbit.in';
+
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+        <div style="background-color: #10b981; color: #ffffff; padding: 20px 24px;">
+          <h2 style="margin: 0; font-size: 20px;">${title}</h2>
+          <p style="margin: 4px 0 0; font-size: 13px; opacity: 0.92;">Steady Rabbit • SR TRACK</p>
+        </div>
+        <div style="padding: 24px; background-color: #ffffff;">
+          <p style="font-size: 15px; color: #1e293b; margin-top: 0;">${greeting}</p>
+          <p style="font-size: 14px; color: #475569; line-height: 1.5;">${lead}</p>
+          <div style="margin: 24px 0; text-align: center;">
+            <span style="display: inline-block; font-family: monospace; font-size: 32px; font-weight: bold; letter-spacing: 8px; color: #0f172a; background-color: #f1f5f9; padding: 14px 24px; border-radius: 10px; border: 1px dashed #cbd5e1;">
+              ${data.otp}
+            </span>
+          </div>
+          <p style="font-size: 13px; color: #64748b; margin-bottom: 0;">
+            This code expires in <strong>10 minutes</strong>. If you didn't request this, you can safely ignore this email.
+          </p>
+        </div>
+        <div style="background-color: #f8fafc; padding: 12px 24px; text-align: center; font-size: 12px; color: #94a3b8;">
+          SR TRACK • Steady Rabbit Workforce Analytics
+        </div>
+      </div>
+    `;
+
+    const transporter = await getTransporter();
+    const info = await transporter.sendMail({
+      from: `"SR TRACK • Steady Rabbit" <${fromAddress}>`,
+      to: data.toEmail,
+      subject,
+      html,
+    });
+    console.log(`✅ [EmailService] ${data.purpose} OTP sent to ${data.toEmail} (ID: ${info.messageId})`);
+    const previewUrl = nodemailer.getTestMessageUrl(info);
+    if (previewUrl) {
+      console.log(`🔗 [EmailService] OTP Preview URL: ${previewUrl}`);
+    }
+  }
+
+  /**
+   * Notify admin when an external-domain self-signup is awaiting approval
+   */
+  static async sendPendingApprovalAlert(data: {
+    employeeName: string;
+    employeeEmail: string;
+    requestedAt: Date;
+  }) {
+    const fromAddress = process.env.SMTP_FROM || process.env.SMTP_USER || 'alerts@steadyrabbit.in';
+    const timeFormatted = data.requestedAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+    const appUrl = process.env.CLIENT_URL || 'https://steadyrabbit.duckdns.org';
+
+    try {
+      const transporter = await getTransporter();
+      await transporter.sendMail({
+        from: `"SR TRACK • Steady Rabbit" <${fromAddress}>`,
+        to: ALERT_EMAIL,
+        subject: `🕒 Approval Needed: New SR TRACK Signup (${data.employeeName})`,
+        html: `
+          <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+            <div style="background-color: #f59e0b; color: #ffffff; padding: 18px 24px;">
+              <h2 style="margin: 0; font-size: 18px;">🕒 New Signup Pending Approval</h2>
+            </div>
+            <div style="padding: 24px; background-color: #ffffff;">
+              <p style="font-size: 14px; color: #334155;">
+                <strong>${data.employeeName}</strong> (<code>${data.employeeEmail}</code>) verified their email via OTP on ${timeFormatted} IST.
+              </p>
+              <p style="font-size: 14px; color: #475569;">
+                Because this email is outside the auto-approved company domains, open <strong>Employees Management</strong> to approve or reject their access:
+              </p>
+              <p style="margin: 20px 0;">
+                <a href="${appUrl}/employees" style="display: inline-block; background-color: #10b981; color: #ffffff; text-decoration: none; font-weight: bold; padding: 10px 20px; border-radius: 8px;">
+                  Review Pending Signups
+                </a>
+              </p>
+            </div>
+          </div>
+        `,
+      });
+    } catch (err: any) {
+      console.error('❌ [EmailService] Failed to send pending approval alert:', err.message);
+    }
+  }
+
+  /**
+   * Notify user once an admin approves their pending self-signup account
+   */
+  static async sendAccountApprovedEmail(data: { toEmail: string; employeeName: string }) {
+    const fromAddress = process.env.SMTP_FROM || process.env.SMTP_USER || 'alerts@steadyrabbit.in';
+    const appUrl = process.env.CLIENT_URL || 'https://steadyrabbit.duckdns.org';
+
+    try {
+      const transporter = await getTransporter();
+      await transporter.sendMail({
+        from: `"SR TRACK • Steady Rabbit" <${fromAddress}>`,
+        to: data.toEmail,
+        subject: '✅ Your SR TRACK account has been approved',
+        html: `
+          <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+            <div style="background-color: #10b981; color: #ffffff; padding: 18px 24px;">
+              <h2 style="margin: 0; font-size: 18px;">Welcome to SR TRACK!</h2>
+            </div>
+            <div style="padding: 24px; background-color: #ffffff;">
+              <p style="font-size: 14px; color: #334155;">Hi ${data.employeeName},</p>
+              <p style="font-size: 14px; color: #475569;">
+                Your Steady Rabbit SR TRACK account has been approved by the administrator. You can now sign in with your registered email and password.
+              </p>
+              <p style="margin: 20px 0;">
+                <a href="${appUrl}/login" style="display: inline-block; background-color: #10b981; color: #ffffff; text-decoration: none; font-weight: bold; padding: 10px 20px; border-radius: 8px;">
+                  Sign In to SR TRACK
+                </a>
+              </p>
+            </div>
+          </div>
+        `,
+      });
+    } catch (err: any) {
+      console.error('❌ [EmailService] Failed to send approval email:', err.message);
+    }
+  }
+
+  /**
+   * Send the Weekly Attendance & Productivity PDF Report (Reports section PDF) to configured recipients
+   */
+  static async sendWeeklyReportPdfEmail(data: {
+    toEmail: string | string[];
+    startDate: Date;
+    endDate: Date;
+    pdfBuffer: Buffer;
+    filename: string;
+    totalEmployees: number;
+    totalHoursFormatted: string;
+    totalProductiveFormatted: string;
+    avgEfficiencyPct: number;
+    isSample?: boolean;
+  }) {
+    const fromAddress = process.env.SMTP_FROM || process.env.SMTP_USER || 'alerts@steadyrabbit.in';
+    const fmt = (d: Date) =>
+      d.toLocaleDateString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+    const periodLabel = `${fmt(data.startDate)} – ${fmt(data.endDate)}`;
+    const subject = data.isSample
+      ? `[Sample] SR TRACK Weekly Attendance & Productivity Report (${periodLabel})`
+      : `SR TRACK Weekly Attendance & Productivity Report (${periodLabel})`;
+
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+        <div style="background-color: #10b981; color: #ffffff; padding: 20px 24px;">
+          <h2 style="margin: 0; font-size: 20px;">SR TRACK Weekly Team Report</h2>
+          <p style="margin: 4px 0 0; font-size: 13px; opacity: 0.92;">Period: ${periodLabel} (IST)${data.isSample ? ' • Sample Test' : ''}</p>
+        </div>
+        <div style="padding: 24px; background-color: #ffffff;">
+          <p style="font-size: 14px; color: #334155; margin-top: 0;">Hello,</p>
+          <p style="font-size: 14px; color: #475569; line-height: 1.5;">
+            Please find attached the weekly collective Attendance &amp; Productivity PDF report from <strong>SR TRACK Reports</strong> covering <strong>${periodLabel}</strong>.
+          </p>
+          <table style="width: 100%; border-collapse: collapse; margin: 18px 0; font-size: 14px;">
+            <tr style="border-bottom: 1px solid #f1f5f9;">
+              <td style="padding: 10px 0; color: #64748b; font-weight: bold;">Employees Included:</td>
+              <td style="padding: 10px 0; color: #0f172a;">${data.totalEmployees}</td>
+            </tr>
+            <tr style="border-bottom: 1px solid #f1f5f9;">
+              <td style="padding: 10px 0; color: #64748b; font-weight: bold;">Total Hours at Work:</td>
+              <td style="padding: 10px 0; color: #0f172a; font-weight: bold;">${data.totalHoursFormatted}</td>
+            </tr>
+            <tr style="border-bottom: 1px solid #f1f5f9;">
+              <td style="padding: 10px 0; color: #64748b; font-weight: bold;">Total Productive Time:</td>
+              <td style="padding: 10px 0; color: #10b981; font-weight: bold;">${data.totalProductiveFormatted}</td>
+            </tr>
+            <tr>
+              <td style="padding: 10px 0; color: #64748b; font-weight: bold;">Average Efficiency:</td>
+              <td style="padding: 10px 0; color: #0f172a;">${data.avgEfficiencyPct.toFixed(2)}%</td>
+            </tr>
+          </table>
+          <p style="font-size: 13px; color: #64748b; margin-bottom: 0;">
+            Attached PDF: <code>${data.filename}</code>
+          </p>
+        </div>
+        <div style="background-color: #f8fafc; padding: 12px 24px; text-align: center; font-size: 12px; color: #94a3b8;">
+          SR TRACK • Steady Rabbit Automated Weekly Reporting
+        </div>
+      </div>
+    `;
+
+    const transporter = await getTransporter();
+    const info = await transporter.sendMail({
+      from: `"SR TRACK Reports • Steady Rabbit" <${fromAddress}>`,
+      to: data.toEmail,
+      subject,
+      html,
+      attachments: [
+        {
+          filename: data.filename,
+          content: data.pdfBuffer,
+          contentType: 'application/pdf',
+        },
+      ],
+    });
+
+    console.log(`✅ [EmailService] Weekly report PDF sent to ${Array.isArray(data.toEmail) ? data.toEmail.join(', ') : data.toEmail} (ID: ${info.messageId})`);
+    const previewUrl = nodemailer.getTestMessageUrl(info);
+    if (previewUrl) {
+      console.log(`🔗 [EmailService] Weekly Report Preview URL: ${previewUrl}`);
+    }
+    return { messageId: info.messageId, accepted: info.accepted, rejected: info.rejected, previewUrl: previewUrl || null };
+  }
 }
