@@ -239,7 +239,9 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       : isLinuxBrowser
       ? 'SR-TRACK.deb'
       : 'SR-TRACK-Setup.exe';
-    const defaultUrl = `https://steadyrabbit.duckdns.org/updates/${defaultInstallerName}`;
+    const defaultUrl = isMacBrowser
+      ? 'https://github.com/sahilteotia-spec/Intial-Desktime-Clone/releases/download/mac-latest/SR-TRACK.dmg'
+      : `https://steadyrabbit.duckdns.org/updates/${defaultInstallerName}`;
     const url =
       (isMacBrowser || isLinuxBrowser) && (!fallbackUrl || fallbackUrl.includes('SR-TRACK-Setup.exe'))
         ? defaultUrl
