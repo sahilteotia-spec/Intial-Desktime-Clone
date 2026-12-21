@@ -1,8 +1,8 @@
-const { app, BrowserWindow, ipcMain, Tray, Menu, desktopCapturer, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, desktopCapturer, powerMonitor, systemPreferences, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { execSync } = require('child_process');
+const { execSync, execFile, execFileSync } = require('child_process');
 
 // Disable hardware acceleration to eliminate black screen bugs and GPU driver RAM bloat
 app.disableHardwareAcceleration();
@@ -10,6 +10,13 @@ app.disableHardwareAcceleration();
 // Low-memory & smooth multitasking flags for background desktop tracking
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=64 --lite-mode');
 app.commandLine.appendSwitch('disable-site-isolation-trials');
+if (process.platform === 'linux') {
+  // Prevent Ubuntu 24.04+ unprivileged user namespace AppImage sandbox crashes and Mesa/Zink EGL aborts
+  app.commandLine.appendSwitch('no-sandbox');
+  app.commandLine.appendSwitch('disable-gpu');
+  app.commandLine.appendSwitch('disable-gpu-sandbox');
+  app.commandLine.appendSwitch('disable-dev-shm-usage');
+}
 
 // Set App User Model ID so Windows Notification Center displays native toasts properly
 if (process.platform === 'win32') {
@@ -125,6 +132,7 @@ let installHandoffInProgress = false;
 let forceInstallInProgress = false;
 let downloadedUpdateReady = false;
 let downloadedUpdateFilePath = null;
+let downloadedUpdateVersion = null;
 let lastUpdateDownloadedAt = 0;
 let updateInstallPendingFocusRelease = false;
 let shouldStartSilentFromUpdate = false;
@@ -454,11 +462,70 @@ async function executeSilentInstallNow() {
       return;
     }
 
+    if (
+      process.platform === 'linux' &&
+      downloadedUpdateFilePath &&
+      fs.existsSync(path.join(process.resourcesPath, 'package-type')) &&
+      fs.readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim() === 'deb' &&
+      fs.existsSync('/usr/lib/sr-track/apply-update') &&
+      fs.existsSync('/usr/share/polkit-1/actions/com.steadyrabbit.srtrack.policy')
+    ) {
+      const targetVerLabel = downloadedUpdateVersion ? `v${downloadedUpdateVersion}` : 'new update';
+      showDesktopNotification(
+        `SR TRACK ${targetVerLabel} Update Ready`,
+        `Enter your Ubuntu password in the prompt to update SR TRACK (v${app.getVersion()} → ${targetVerLabel}).`
+      );
+      prepareForInstallerHandoff(windowIsActivelyFocused);
+      console.log(`🚀 [Auto-Updater] Launching branded Polkit .deb updater for ${targetVerLabel}...`);
+      const { execFile } = require('child_process');
+      execFile('pkexec', ['/usr/lib/sr-track/apply-update', downloadedUpdateFilePath], (err) => {
+        if (err) {
+          console.warn('⚠️ [Auto-Updater] .deb Polkit update cancelled or failed:', err.message);
+          installHandoffInProgress = false;
+          forceInstallInProgress = false;
+          isUpdating = false;
+          app.isQuitting = false;
+          persistUpdateFlags(false, false);
+          return;
+        }
+        console.log(`✅ [Auto-Updater] SR TRACK updated to ${targetVerLabel}; relaunching...`);
+        try {
+          app.releaseSingleInstanceLock();
+        } catch (e) {}
+        app.relaunch();
+        forceFastAppShutdownForUpdate();
+      });
+      return;
+    }
+
+    let updateHandedOff = false;
+    const { autoUpdater: electronCoreAutoUpdater } = require('electron');
+    const markHandedOff = () => {
+      updateHandedOff = true;
+    };
+    electronCoreAutoUpdater.once('before-quit-for-update', markHandedOff);
     prepareForInstallerHandoff(windowIsActivelyFocused);
     console.log('🚀 [Auto-Updater] Applying silent background update and relaunching...');
     setTimeout(() => {
+      try {
+        app.releaseSingleInstanceLock();
+      } catch (e) {}
       autoUpdater.quitAndInstall(true, true);
-      forceFastAppShutdownForUpdate();
+      setTimeout(() => {
+        try {
+          electronCoreAutoUpdater.removeListener('before-quit-for-update', markHandedOff);
+        } catch (e) {}
+        if (!updateHandedOff) {
+          console.warn('⚠️ [Auto-Updater] Installer did not complete or was cancelled; keeping app running.');
+          installHandoffInProgress = false;
+          forceInstallInProgress = false;
+          isUpdating = false;
+          app.isQuitting = false;
+          persistUpdateFlags(false, false);
+          return;
+        }
+        forceFastAppShutdownForUpdate();
+      }, 250);
     }, 150);
   } catch (err) {
     installHandoffInProgress = false;
@@ -528,6 +595,7 @@ try {
   autoUpdater.on('update-downloaded', (info) => {
     downloadedUpdateReady = true;
     downloadedUpdateFilePath = info?.downloadedFile || downloadedUpdateFilePath;
+    downloadedUpdateVersion = info?.version || downloadedUpdateVersion;
     lastUpdateDownloadedAt = Date.now();
     console.log(`🎉 [Auto-Updater] Version v${info.version} downloaded silently. Applying update cleanly in background...`);
     applyDownloadedUpdateSilently(false);
@@ -881,9 +949,110 @@ if ($title -and $procName) {
   return scriptPath;
 }
 
-// Cross-Platform Active Window Title Extractor (Windows & macOS)
+// Cross-Platform Active Window Title Extractor (Windows, macOS & Linux X11)
 let cachedWindowTitle = '';
 let lastWindowTitleFetch = 0;
+
+function isLinuxWaylandSession() {
+  return process.platform === 'linux' && Boolean(process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === 'wayland');
+}
+
+function getLinuxActiveWindowTitle() {
+  const isWayland = isLinuxWaylandSession();
+
+  // Check native Wayland compositors first when running under Wayland
+  if (isWayland) {
+    if (process.env.HYPRLAND_INSTANCE_SIGNATURE) {
+      try {
+        const out = execSync('hyprctl activewindow -j', { encoding: 'utf8', timeout: 800, stdio: ['ignore', 'pipe', 'ignore'] });
+        const win = JSON.parse(out);
+        if (win && (win.title || win.class)) {
+          const title = String(win.title || '').trim();
+          const cls = String(win.class || '').trim();
+          return title && cls && !title.toLowerCase().includes(cls.toLowerCase()) ? `${title} - ${cls}` : (title || cls);
+        }
+      } catch (e) {}
+    }
+
+    if (process.env.SWAYSOCK) {
+      try {
+        const out = execSync('swaymsg -t get_tree', { encoding: 'utf8', timeout: 800, stdio: ['ignore', 'pipe', 'ignore'] });
+        const stack = [JSON.parse(out)];
+        while (stack.length > 0) {
+          const node = stack.pop();
+          if (node?.focused && (node.name || node.app_id)) {
+            const title = String(node.name || '').trim();
+            const appId = String(node.app_id || '').trim();
+            return title && appId && !title.toLowerCase().includes(appId.toLowerCase()) ? `${title} - ${appId}` : (title || appId);
+          }
+          if (Array.isArray(node?.nodes)) stack.push(...node.nodes);
+          if (Array.isArray(node?.floating_nodes)) stack.push(...node.floating_nodes);
+        }
+      } catch (e) {}
+    }
+  }
+
+  // Try xdotool first, then fall back to xprop (works on X11 desktops and XWayland apps)
+  let xTitle = '';
+  try {
+    const winId = execSync('xdotool getactivewindow', { encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    if (winId) {
+      const winName = execSync(`xdotool getwindowname ${winId}`, { encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      let winClass = '';
+      try {
+        winClass = execSync(`xdotool getwindowclassname ${winId}`, { encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      } catch (e) {}
+      if (winName && winClass && !winName.toLowerCase().includes(winClass.toLowerCase())) {
+        xTitle = `${winName} - ${winClass}`;
+      } else {
+        xTitle = winName || winClass || '';
+      }
+    }
+  } catch (e) {}
+
+  if (!xTitle) {
+    try {
+      const rootOut = execSync('xprop -root _NET_ACTIVE_WINDOW', { encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'] });
+      const idMatch = rootOut.match(/0x[0-9a-fA-F]+/);
+      if (idMatch && idMatch[0] !== '0x0') {
+        const winId = idMatch[0];
+        const propsOut = execSync(`xprop -id ${winId} _NET_WM_NAME WM_NAME WM_CLASS`, {
+          encoding: 'utf8',
+          timeout: 1000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        const utf8Match = propsOut.match(/_NET_WM_NAME\([^)]+\)\s*=\s*"((?:[^"\\]|\\.)*)"/);
+        const legacyMatch = propsOut.match(/WM_NAME\([^)]+\)\s*=\s*"((?:[^"\\]|\\.)*)"/);
+        const rawName = (utf8Match?.[1] || legacyMatch?.[1] || '').replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim();
+
+        let className = '';
+        const classMatch = propsOut.match(/WM_CLASS\([^)]+\)\s*=\s*(.+)/);
+        if (classMatch) {
+          const quoted = [...classMatch[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
+          if (quoted.length > 0) {
+            className = quoted[quoted.length - 1].trim();
+          }
+        }
+
+        if (rawName && className && !rawName.toLowerCase().includes(className.toLowerCase())) {
+          xTitle = `${rawName} - ${className}`;
+        } else {
+          xTitle = rawName || className || '';
+        }
+      }
+    } catch (e) {}
+  }
+
+  // On Wayland, XWayland keeps reporting our own Electron window after user switches to a native Wayland window
+  if (isWayland && mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFocused()) {
+    const lower = xTitle.toLowerCase();
+    if (!xTitle || lower.includes('sr track') || lower.includes('sr-track')) {
+      return 'Ubuntu Desktop';
+    }
+  }
+
+  return xTitle;
+}
 
 function getActiveWindowTitle() {
   // 1. If native Win32 stream helper is running, return cached title in 0.00ms!
@@ -911,19 +1080,30 @@ function getActiveWindowTitle() {
       }
       return cachedWindowTitle || '';
     } else if (process.platform === 'darwin') {
-      const script = `
-        tell application "System Events"
-          set frontApp to first application process whose frontmost is true
-          set frontAppName to name of frontApp
-          set windowTitle to ""
-          try
-            tell frontApp to set windowTitle to name of front window
-          end try
-          return frontAppName & " - " & windowTitle
-        end tell
-      `;
-      const output = execSync(`osascript -e '${script.replace(/\n/g, ' ')}'`, { encoding: 'utf8', timeout: 2000 });
+      const script = [
+        'tell application "System Events"',
+        '  set frontApp to first application process whose frontmost is true',
+        '  set frontAppName to name of frontApp',
+        '  set windowTitle to ""',
+        '  try',
+        '    tell frontApp to set windowTitle to name of front window',
+        '  end try',
+        '  if windowTitle is "" then',
+        '    return frontAppName',
+        '  else',
+        '    return frontAppName & " - " & windowTitle',
+        '  end if',
+        'end tell',
+      ].join('\n');
+      const output = execFileSync('osascript', ['-'], { input: script, encoding: 'utf8', timeout: 2000 });
       const title = output.trim();
+      if (title) {
+        cachedWindowTitle = title;
+        lastWindowTitleFetch = now;
+      }
+      return cachedWindowTitle || '';
+    } else if (process.platform === 'linux') {
+      const title = getLinuxActiveWindowTitle();
       if (title) {
         cachedWindowTitle = title;
         lastWindowTitleFetch = now;
@@ -1081,6 +1261,113 @@ function isWeekend() {
 
 let lastScreenshotTime = 0;
 
+function runExecFile(cmd, args, timeout = 8000) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { encoding: 'utf8', timeout }, (err, stdout, stderr) => {
+      if (err) return reject(err);
+      resolve({ stdout: stdout || '', stderr: stderr || '' });
+    });
+  });
+}
+
+function pngBufferToScaledJpeg(rawBuffer) {
+  const { nativeImage } = require('electron');
+  const img = nativeImage.createFromBuffer(rawBuffer);
+  if (img.isEmpty()) return null;
+  const size = img.getSize();
+  const resized = size.width > 1280 ? img.resize({ width: 1280 }) : img;
+  return resized.toJPEG(75);
+}
+
+async function captureLinuxScreenshotBuffer() {
+  const tmpFile = path.join(os.tmpdir(), `srtrack_shot_${Date.now()}.png`);
+  const cleanupFile = (filePath) => {
+    try {
+      if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch (e) {}
+  };
+
+  if (isLinuxWaylandSession()) {
+    const cliAttempts = [];
+    if (process.env.SWAYSOCK || process.env.HYPRLAND_INSTANCE_SIGNATURE) {
+      cliAttempts.push(['grim', [tmpFile]]);
+    }
+    if ((process.env.XDG_CURRENT_DESKTOP || '').toLowerCase().includes('kde')) {
+      cliAttempts.push(['spectacle', ['-b', '-n', '-o', tmpFile]]);
+    }
+    cliAttempts.push(['gnome-screenshot', ['-f', tmpFile]]);
+
+    for (const [cmd, args] of cliAttempts) {
+      try {
+        await runExecFile(cmd, args, 6000);
+        if (fs.existsSync(tmpFile)) {
+          const jpg = pngBufferToScaledJpeg(fs.readFileSync(tmpFile));
+          cleanupFile(tmpFile);
+          if (jpg && jpg.length > 0) return jpg;
+        }
+      } catch (e) {
+        cleanupFile(tmpFile);
+      }
+    }
+
+    // Use XDG Screenshot Portal in an isolated Python child process instead of Electron's PipeWire ScreenCast
+    // so GNOME Wayland doesn't repeatedly pop up "An app wants to share your screen" or crash Mesa/Zink EGL.
+    const portalScript = [
+      'import os, sys, urllib.parse, gi',
+      'gi.require_version("Gio", "2.0")',
+      'from gi.repository import Gio, GLib',
+      'loop = GLib.MainLoop()',
+      'bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)',
+      'token = f"srtrack_{os.getpid()}"',
+      'sender = bus.get_unique_name()[1:].replace(".", "_")',
+      'req_path = f"/org/freedesktop/portal/desktop/request/{sender}/{token}"',
+      'out_uri = ""',
+      'res_done = False',
+      'def on_res(_c, _s, _p, _i, _sig, params):',
+      '    global out_uri, res_done',
+      '    code, results = params.unpack()',
+      '    if code == 0 and isinstance(results, dict):',
+      '        out_uri = results.get("uri", "")',
+      '    else:',
+      '        sys.stderr.write(f"portal response code={code}\\n")',
+      '    res_done = True',
+      '    if loop.is_running():',
+      '        loop.quit()',
+      'sub = bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response", req_path, None, Gio.DBusSignalFlags.NONE, on_res)',
+      'GLib.timeout_add_seconds(45, loop.quit)',
+      'bus.call_sync("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Screenshot", "Screenshot", GLib.Variant("(sa{sv})", ("", {"handle_token": GLib.Variant("s", token), "interactive": GLib.Variant("b", False)})), None, Gio.DBusCallFlags.NONE, -1, None)',
+      'if not res_done:',
+      '    loop.run()',
+      'bus.signal_unsubscribe(sub)',
+      'if out_uri.startswith("file://"):',
+      '    print(urllib.parse.unquote(urllib.parse.urlparse(out_uri).path))',
+    ].join('\n');
+
+    try {
+      const { stdout } = await runExecFile('python3', ['-c', portalScript], 48000);
+      const savedPath = stdout.trim().split('\n').pop()?.trim();
+      if (savedPath && fs.existsSync(savedPath)) {
+        const jpg = pngBufferToScaledJpeg(fs.readFileSync(savedPath));
+        cleanupFile(savedPath);
+        if (jpg && jpg.length > 0) return jpg;
+      }
+    } catch (e) {}
+
+    console.warn('⚠️ [Steady Rabbit] Wayland screenshot skipped (no silent portal permission or Wayland screenshot CLI).');
+    return null;
+  }
+
+  // X11 / Xorg: standard Electron desktopCapturer works silently without popups
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width: 1280, height: 720 },
+  });
+  if (sources.length > 0) {
+    return sources[0].thumbnail.toJPEG(75);
+  }
+  return null;
+}
+
 // Screenshot capturing & upload utility
 async function captureAndUploadScreenshot() {
   if (isWeekend()) {
@@ -1107,21 +1394,38 @@ async function captureAndUploadScreenshot() {
     return;
   }
 
+  if (process.platform === 'darwin') {
+    try {
+      const screenStatus = systemPreferences.getMediaAccessStatus('screen');
+      if (screenStatus === 'denied' || screenStatus === 'restricted') {
+        console.warn(`⚠️ [macOS Privacy] Screen Recording access is "${screenStatus}". Grant permission in System Settings → Privacy & Security → Screen Recording.`);
+        return;
+      }
+    } catch (e) {}
+  }
+
   try {
     lastScreenshotTime = now;
     console.log('📸 [Steady Rabbit] Capturing system screenshot...');
-    const sources = await desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: { width: 1280, height: 720 },
-    });
+    let imgBuffer = null;
 
-    if (sources.length === 0) {
-      console.warn('No screens found to capture.');
-      return;
+    if (process.platform === 'linux') {
+      imgBuffer = await captureLinuxScreenshotBuffer();
+      if (!imgBuffer) return;
+    } else {
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: 1280, height: 720 },
+      });
+
+      if (sources.length === 0) {
+        console.warn('No screens found to capture.');
+        return;
+      }
+
+      // High-efficiency JPEG compression (~70KB vs 2.5MB PNG): 97% bandwidth savings for smooth Google Meet calls
+      imgBuffer = sources[0].thumbnail.toJPEG(75);
     }
-
-    // High-efficiency JPEG compression (~70KB vs 2.5MB PNG): 97% bandwidth savings for smooth Google Meet calls
-    const imgBuffer = sources[0].thumbnail.toJPEG(75);
     const appInfo = parseAppDetails(currentTitle);
     const appName = appInfo.appName || 'Desktop Application';
 
@@ -1447,8 +1751,12 @@ async function syncAttendanceWithServer() {
 
 // Window creation
 function createWindow() {
-  // Start hidden if started by supervisor OR if relaunched silently after a background auto-update
-  const isHidden = process.argv.some(arg => arg.includes('--hidden') || arg.includes('--background'));
+  // Start hidden if started by supervisor, macOS login item, OR if relaunched silently after a background auto-update
+  const openedAsHiddenOnMac =
+    process.platform === 'darwin' && Boolean(app.getLoginItemSettings?.().wasOpenedAsHidden);
+  const isHidden =
+    openedAsHiddenOnMac ||
+    process.argv.some(arg => arg.includes('--hidden') || arg.includes('--background'));
   const shouldShow = !isHidden && !shouldStartSilentFromUpdate;
   shouldStartSilentFromUpdate = false;
 
@@ -1473,10 +1781,10 @@ function createWindow() {
     mainWindow.setTitle('SR TRACK');
   });
 
-  // Enable F5 and Ctrl+R reload shortcuts
+  // Enable F5 and Ctrl+R / Cmd+R reload shortcuts
   mainWindow.webContents.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown') {
-      if (input.key === 'F5' || (input.control && (input.key === 'r' || input.key === 'R'))) {
+      if (input.key === 'F5' || ((input.control || input.meta) && (input.key === 'r' || input.key === 'R'))) {
         mainWindow.webContents.reloadIgnoringCache();
         event.preventDefault();
       }
@@ -1781,32 +2089,37 @@ function createTray() {
     let iconPath = process.platform === 'win32' && fs.existsSync(icoPath) ? icoPath : (fs.existsSync(pngPath) ? pngPath : null);
 
     if (iconPath) {
-      tray = new Tray(iconPath);
+      if (process.platform === 'darwin') {
+        const macTrayImg = nativeImage.createFromPath(iconPath).resize({ width: 18, height: 18 });
+        tray = new Tray(macTrayImg);
+      } else {
+        tray = new Tray(iconPath);
+      }
     } else {
-      const { nativeImage } = require('electron');
       tray = new Tray(nativeImage.createEmpty());
     }
   } catch (err) {
     try {
-      const { nativeImage } = require('electron');
       tray = new Tray(nativeImage.createEmpty());
     } catch (e) {}
   }
   updateTrayStatus();
 
-  tray.on('click', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      createWindow();
-    } else {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      if (mainWindow.isVisible()) {
-        mainWindow.focus();
+  if (process.platform !== 'darwin') {
+    tray.on('click', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        createWindow();
       } else {
-        mainWindow.show();
-        mainWindow.focus();
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        if (mainWindow.isVisible()) {
+          mainWindow.focus();
+        } else {
+          mainWindow.show();
+          mainWindow.focus();
+        }
       }
-    }
-  });
+    });
+  }
 
   tray.on('double-click', () => {
     if (!mainWindow || mainWindow.isDestroyed()) {
@@ -2094,14 +2407,43 @@ function startWatchdogProcess(retireLegacy = true) {
   }
 }
 
+// Auto-start on Linux/Ubuntu via XDG ~/.config/autostart/*.desktop
+function configureLinuxAutoStart() {
+  if (process.platform !== 'linux') return;
+  try {
+    const configRoot = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+    const autostartDir = path.join(configRoot, 'autostart');
+    fs.mkdirSync(autostartDir, { recursive: true });
+    const execTarget = process.env.APPIMAGE || process.execPath;
+    const desktopEntry = [
+      '[Desktop Entry]',
+      'Type=Application',
+      'Name=SR TRACK',
+      'Comment=Steady Rabbit Desktop Companion Agent',
+      `Exec="${execTarget}" --no-sandbox --hidden`,
+      'Terminal=false',
+      'X-GNOME-Autostart-enabled=true',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(autostartDir, 'sr-track.desktop'), desktopEntry, 'utf8');
+    console.log('🐧 [Steady Rabbit] Configured Linux login autostart entry.');
+  } catch (err) {
+    console.warn('Could not configure Linux autostart:', err.message);
+  }
+}
+
 // App lifecycle hooks
 app.whenReady().then(async () => {
-  // 1. Auto-Start on Windows & macOS Boot (Production only)
+  // 1. Auto-Start on Boot (Production only)
   if (app.isPackaged && !app.getName().includes('test')) {
-    app.setLoginItemSettings({
-      openAtLogin: true,
-      openAsHidden: true, // starts minimized in tray
-    });
+    if (process.platform === 'linux') {
+      configureLinuxAutoStart();
+    } else {
+      app.setLoginItemSettings({
+        openAtLogin: true,
+        openAsHidden: true, // starts minimized in tray
+      });
+    }
   }
 
   // 2. Launch Silent Watchdog Supervisor
@@ -2110,8 +2452,54 @@ app.whenReady().then(async () => {
   // 3. Load any remembered session token
   loadStoredSession();
 
-  // 3. Disable default top menu bar
-  Menu.setApplicationMenu(null);
+  // 3. Disable top menu bar on Windows/Linux; keep minimal Edit/Window menu on macOS so Cmd+C/Cmd+V work
+  if (process.platform === 'darwin') {
+    const macMenu = Menu.buildFromTemplate([
+      {
+        label: app.name || 'SR TRACK',
+        submenu: [
+          { role: 'about' },
+          { type: 'separator' },
+          { role: 'hide' },
+          { role: 'hideOthers' },
+          { role: 'unhide' },
+          { type: 'separator' },
+          { role: 'quit' },
+        ],
+      },
+      {
+        label: 'Edit',
+        submenu: [
+          { role: 'undo' },
+          { role: 'redo' },
+          { type: 'separator' },
+          { role: 'cut' },
+          { role: 'copy' },
+          { role: 'paste' },
+          { role: 'selectAll' },
+        ],
+      },
+      {
+        label: 'Window',
+        submenu: [{ role: 'minimize' }, { role: 'close' }],
+      },
+    ]);
+    Menu.setApplicationMenu(macMenu);
+
+    try {
+      const screenStatus = systemPreferences.getMediaAccessStatus('screen');
+      if (screenStatus !== 'granted') {
+        setTimeout(() => {
+          showDesktopNotification(
+            'SR TRACK • macOS Permissions Needed',
+            'Allow Screen Recording & Automation in System Settings → Privacy & Security so activity tracking and screenshots work properly.'
+          );
+        }, 4000);
+      }
+    } catch (e) {}
+  } else {
+    Menu.setApplicationMenu(null);
+  }
 
   // 4. Fetch dynamic tracking settings
   await fetchTrackingSettings();
@@ -2213,7 +2601,14 @@ app.whenReady().then(async () => {
   }, 60 * 60 * 1000);
 
   app.on('activate', () => {
-    if (!isUpdating && !app.isQuitting && BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (isUpdating || app.isQuitting) return;
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow();
+    } else {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
   });
 
   app.on('browser-window-focus', async () => {
@@ -2222,6 +2617,10 @@ app.whenReady().then(async () => {
       triggerAutoClockIn();
     }
   });
+});
+
+app.on('child-process-gone', (event, details) => {
+  console.warn(`⚠️ [Steady Rabbit] Child process gone (${details?.type || 'unknown'}: ${details?.reason || 'unknown'}).`);
 });
 
 app.on('window-all-closed', () => {

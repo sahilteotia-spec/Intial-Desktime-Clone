@@ -1170,7 +1170,23 @@ export const Settings: React.FC = () => {
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300 border border-emerald-500/20 hover:bg-emerald-100 text-xs font-bold transition-all"
                 download
               >
-                <Download className="w-3.5 h-3.5 text-emerald-600" /> Download Latest Installer (.exe)
+                <Download className="w-3.5 h-3.5 text-emerald-600" /> Windows (.exe)
+              </a>
+              <a
+                href="https://steadyrabbit.duckdns.org/updates/SR-TRACK.deb"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-50 text-sky-700 dark:bg-sky-950/30 dark:text-sky-300 border border-sky-500/20 hover:bg-sky-100 text-xs font-bold transition-all"
+                download
+                title="Ubuntu / Debian Installer (.deb — double-click to install into Applications menu)"
+              >
+                <Download className="w-3.5 h-3.5 text-sky-600" /> Ubuntu (.deb)
+              </a>
+              <a
+                href="https://steadyrabbit.duckdns.org/updates/SR-TRACK.dmg"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-50 text-violet-700 dark:bg-violet-950/30 dark:text-violet-300 border border-violet-500/20 hover:bg-violet-100 text-xs font-bold transition-all"
+                download
+                title="macOS Universal Installer (.dmg — Intel & Apple Silicon)"
+              >
+                <Download className="w-3.5 h-3.5 text-violet-600" /> macOS (.dmg)
               </a>
             </div>
           </div>

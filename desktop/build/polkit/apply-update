@@ -1,0 +1,20 @@
+#!/bin/bash
+set -e
+
+DEB_PATH="$1"
+if [ -z "$DEB_PATH" ] || [ ! -f "$DEB_PATH" ]; then
+  echo "Missing .deb update file path" >&2
+  exit 1
+fi
+
+REAL_DEB="$(readlink -f "$DEB_PATH")"
+case "$REAL_DEB" in
+  /home/*/.cache/sr-track-updater/*.deb|/root/.cache/sr-track-updater/*.deb)
+    ;;
+  *)
+    echo "Refusing untrusted update package path: $REAL_DEB" >&2
+    exit 2
+    ;;
+esac
+
+dpkg -i "$REAL_DEB" || apt-get install -f -y

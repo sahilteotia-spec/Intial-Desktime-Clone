@@ -2,11 +2,14 @@
   "name": "sr-track",
   "version": "1.0.22",
   "description": "Desktop tracking companion agent for Steady Rabbit",
+  "homepage": "https://steadyrabbit.duckdns.org",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "pack": "electron-builder --dir",
-    "dist": "electron-builder --win"
+    "dist": "electron-builder --win",
+    "dist:linux": "electron-builder --linux",
+    "dist:mac": "electron-builder --mac"
   },
   "build": {
     "appId": "com.steadyrabbit.srtrack",
@@ -17,6 +20,7 @@
     "directories": {
       "output": "dist"
     },
+    "afterPack": "build/afterPack.js",
     "publish": [
       {
         "provider": "generic",
@@ -38,6 +42,59 @@
       "createStartMenuShortcut": true,
       "shortcutName": "SR TRACK",
       "artifactName": "SR-TRACK-Setup.exe"
+    },
+    "linux": {
+      "icon": "assets/icon.png",
+      "target": [
+        "deb",
+        "AppImage"
+      ],
+      "category": "Utility",
+      "maintainer": "Steady Rabbit <support@steadyrabbit.in>",
+      "artifactName": "SR-TRACK.${ext}",
+      "extraResources": [
+        {
+          "from": "build/polkit",
+          "to": "polkit",
+          "filter": [
+            "**/*"
+          ]
+        }
+      ]
+    },
+    "deb": {
+      "depends": [
+        "libnotify4",
+        "libxtst6",
+        "libnss3"
+      ],
+      "afterInstall": "build/after-install.sh",
+      "afterRemove": "build/after-remove.sh"
+    },
+    "mac": {
+      "icon": "assets/icon.png",
+      "category": "public.app-category.productivity",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "extendInfo": {
+        "NSScreenCaptureUsageDescription": "SR TRACK captures periodic work screenshots for attendance and productivity verification.",
+        "NSAppleEventsUsageDescription": "SR TRACK reads the frontmost application name and window title during tracked work hours."
+      }
+    },
+    "dmg": {
+      "artifactName": "SR-TRACK.${ext}"
     }
   },
   "author": "Steady Rabbit",

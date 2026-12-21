@@ -231,16 +231,42 @@ export const TimerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       electronAPI.installUpdate(targetVersion);
       return;
     }
-    const url = fallbackUrl || 'https://steadyrabbit.duckdns.org/updates/SR-TRACK-Setup.exe';
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+    const isLinuxBrowser = /linux/i.test(ua) && !/android/i.test(ua);
+    const isMacBrowser = /macintosh|mac os x/i.test(ua);
+    const defaultInstallerName = isMacBrowser
+      ? 'SR-TRACK.dmg'
+      : isLinuxBrowser
+      ? 'SR-TRACK.deb'
+      : 'SR-TRACK-Setup.exe';
+    const defaultUrl = `https://steadyrabbit.duckdns.org/updates/${defaultInstallerName}`;
+    const url =
+      (isMacBrowser || isLinuxBrowser) && (!fallbackUrl || fallbackUrl.includes('SR-TRACK-Setup.exe'))
+        ? defaultUrl
+        : (fallbackUrl || defaultUrl);
+    const downloadName = url.includes('SR-TRACK.dmg')
+      ? 'SR-TRACK.dmg'
+      : url.includes('SR-TRACK.deb')
+      ? 'SR-TRACK.deb'
+      : url.includes('SR-TRACK.AppImage')
+      ? 'SR-TRACK.AppImage'
+      : 'SR-TRACK-Setup.exe';
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', 'SR-TRACK-Setup.exe');
+    link.setAttribute('download', downloadName);
     document.body.appendChild(link);
     link.click();
     link.remove();
-    toast.success('Downloading SR-TRACK-Setup.exe — double-click the downloaded file to finish updating!', {
-      duration: 8000,
-    });
+    toast.success(
+      downloadName === 'SR-TRACK.dmg'
+        ? 'Downloading SR-TRACK.dmg — open the DMG and drag SR TRACK into Applications!'
+        : downloadName === 'SR-TRACK.deb'
+        ? 'Downloading SR-TRACK.deb — double-click it to install via Ubuntu Software / App Center!'
+        : downloadName === 'SR-TRACK.AppImage'
+        ? 'Downloading SR-TRACK.AppImage — mark it executable (chmod +x) and run it on Ubuntu!'
+        : 'Downloading SR-TRACK-Setup.exe — double-click the downloaded file to finish updating!',
+      { duration: 8000 }
+    );
   }, []);
 
   const applyIncomingBanner = useCallback(

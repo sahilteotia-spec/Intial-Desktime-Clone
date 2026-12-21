@@ -55,7 +55,10 @@ export const AnnouncementBanner: React.FC = () => {
   const Icon = style.Icon;
   const isUpdateAction =
     activeBanner.targetAudience === 'OUTDATED_DESKTOP' ||
-    Boolean(activeBanner.actionUrl?.includes('SR-TRACK-Setup.exe'));
+    Boolean(activeBanner.actionUrl?.includes('SR-TRACK-Setup.exe')) ||
+    Boolean(activeBanner.actionUrl?.includes('SR-TRACK.deb')) ||
+    Boolean(activeBanner.actionUrl?.includes('SR-TRACK.AppImage')) ||
+    Boolean(activeBanner.actionUrl?.includes('SR-TRACK.dmg'));
 
   const handleActionClick = () => {
     if (isUpdateAction) {
