@@ -1,7 +1,18 @@
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 
 exports.default = async function afterPack(context) {
+  if (context.electronPlatformName === 'darwin' && !process.env.CSC_LINK) {
+    const appName = `${context.packager.appInfo.productFilename}.app`;
+    const appPath = path.join(context.appOutDir, appName);
+    if (fs.existsSync(appPath)) {
+      // Universal builds strip Electron's default ad-hoc Mach-O signature; re-sign ad-hoc so macOS Gatekeeper shows "Open Anyway" instead of "damaged"
+      execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], { stdio: 'inherit' });
+    }
+    return;
+  }
+
   if (context.electronPlatformName !== 'linux') return;
 
   const execName = context.packager.executableName;
