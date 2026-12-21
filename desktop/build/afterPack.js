@@ -7,8 +7,14 @@ exports.default = async function afterPack(context) {
     const appName = `${context.packager.appInfo.productFilename}.app`;
     const appPath = path.join(context.appOutDir, appName);
     if (fs.existsSync(appPath)) {
-      // Universal builds strip Electron's default ad-hoc Mach-O signature; re-sign ad-hoc so macOS Gatekeeper shows "Open Anyway" instead of "damaged"
-      execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], { stdio: 'inherit' });
+      const { walkAsync } = require('@electron/osx-sign/dist/cjs/util');
+      execFileSync('xattr', ['-cr', appPath], { stdio: 'inherit' });
+      const children = await walkAsync(path.join(appPath, 'Contents'));
+      children.sort((a, b) => b.split(path.sep).length - a.split(path.sep).length);
+      for (const filePath of [...children, appPath]) {
+        execFileSync('codesign', ['--force', '--sign', '-', filePath], { stdio: 'inherit' });
+      }
+      execFileSync('codesign', ['--verify', '--deep', '--verbose=2', appPath], { stdio: 'inherit' });
     }
     return;
   }
