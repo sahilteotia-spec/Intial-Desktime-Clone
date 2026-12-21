@@ -38,15 +38,16 @@ jobs:
           name: sr-track-macos
           path: |
             desktop/dist/SR-TRACK.dmg
-            desktop/dist/SR-TRACK-*.zip
+            desktop/dist/SR-TRACK-mac.zip
             desktop/dist/latest-mac.yml
 
       - name: Publish macOS installers to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          ls -lh desktop/dist
           if gh release view mac-latest >/dev/null 2>&1; then
-            gh release upload mac-latest desktop/dist/SR-TRACK.dmg desktop/dist/SR-TRACK-*.zip desktop/dist/latest-mac.yml --clobber
+            gh release upload mac-latest desktop/dist/SR-TRACK.dmg desktop/dist/SR-TRACK-mac.zip desktop/dist/latest-mac.yml --clobber
           else
-            gh release create mac-latest desktop/dist/SR-TRACK.dmg desktop/dist/SR-TRACK-*.zip desktop/dist/latest-mac.yml --title "SR TRACK macOS Latest" --notes "Automated universal macOS build (Apple Silicon + Intel)"
+            gh release create mac-latest desktop/dist/SR-TRACK.dmg desktop/dist/SR-TRACK-mac.zip desktop/dist/latest-mac.yml --title "SR TRACK macOS Latest" --notes "Automated universal macOS build (Apple Silicon + Intel)"
           fi

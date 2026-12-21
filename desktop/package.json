@@ -9,7 +9,7 @@
     "pack": "electron-builder --dir",
     "dist": "electron-builder --win",
     "dist:linux": "electron-builder --linux",
-    "dist:mac": "electron-builder --mac"
+    "dist:mac": "electron-builder --mac --publish never"
   },
   "build": {
     "appId": "com.steadyrabbit.srtrack",
@@ -72,7 +72,7 @@
       "afterRemove": "build/after-remove.sh"
     },
     "mac": {
-      "icon": "assets/icon.png",
+      "icon": "assets/icon-mac.png",
       "category": "public.app-category.productivity",
       "target": [
         {
@@ -95,6 +95,9 @@
     },
     "dmg": {
       "artifactName": "SR-TRACK.${ext}"
+    },
+    "zip": {
+      "artifactName": "SR-TRACK-mac.${ext}"
     }
   },
   "author": "Steady Rabbit",
