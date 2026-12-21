@@ -58,6 +58,10 @@ function collectSignables(dirPath, results = []) {
 
 exports.default = async function afterPack(context) {
   if (context.electronPlatformName === 'darwin' && !process.env.CSC_LINK) {
+    // Only ad-hoc sign the final merged universal app (never intermediate -x64-temp / -arm64-temp dirs)
+    if (String(context.appOutDir || '').endsWith('-temp')) {
+      return;
+    }
     const appName = `${context.packager.appInfo.productFilename}.app`;
     const appPath = path.join(context.appOutDir, appName);
     if (fs.existsSync(appPath)) {
