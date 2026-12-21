@@ -74,6 +74,7 @@
     "mac": {
       "icon": "assets/icon-mac.png",
       "category": "public.app-category.productivity",
+      "artifactName": "SR-TRACK-mac.${ext}",
       "target": [
         {
           "target": "dmg",
@@ -95,9 +96,6 @@
     },
     "dmg": {
       "artifactName": "SR-TRACK.${ext}"
-    },
-    "zip": {
-      "artifactName": "SR-TRACK-mac.${ext}"
     }
   },
   "author": "Steady Rabbit",
