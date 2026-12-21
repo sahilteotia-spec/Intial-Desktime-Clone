@@ -3,13 +3,7 @@ import { buildReportPdfBuffer } from '../controllers/report.controller';
 import { EmailService } from './email.service';
 
 export const DEFAULT_WEEKLY_REPORT_EMAIL =
-  process.env.WEEKLY_REPORT_EMAIL || 'navya.rastogi@steadyrabbit.in';
-
-const formatDuration = (totalSecs: number) => {
-  const h = Math.floor(totalSecs / 3600);
-  const m = Math.floor((totalSecs % 3600) / 60);
-  return `${h}h ${m}m`;
-};
+  process.env.WEEKLY_REPORT_EMAIL || 'navya.rastogi@steadyrabbit.com';
 
 function getISTParts(now = new Date()) {
   const formatter = new Intl.DateTimeFormat('en-US', {
@@ -127,9 +121,6 @@ export async function dispatchWeeklyReportPdfEmail(params: {
     pdfBuffer: pdf.buffer,
     filename: pdf.filename,
     totalEmployees: pdf.totalEmployees,
-    totalHoursFormatted: formatDuration(pdf.totalHoursSec),
-    totalProductiveFormatted: formatDuration(pdf.totalProductiveSec),
-    avgEfficiencyPct: pdf.avgEfficiencyPct,
     isSample: params.isSample,
   });
 }
@@ -139,7 +130,7 @@ let checkRunning = false;
 
 /**
  * Automatically send the previous Monday–Sunday Reports PDF every Monday morning (>= 09:00 IST)
- * to navya.rastogi@steadyrabbit.in, guarded by a Redis idempotency lock so each Monday sends once.
+ * to navya.rastogi@steadyrabbit.com, guarded by a Redis idempotency lock so each Monday sends once.
  */
 export function startWeeklyReportScheduler() {
   if (schedulerTimer) return;
